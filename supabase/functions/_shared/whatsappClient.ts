@@ -65,3 +65,34 @@ export async function sendTextMessage(input: {
   const data = (await response.json()) as { messages?: { id?: string }[] };
   return { waMessageId: data.messages?.[0]?.id ?? null };
 }
+
+/**
+ * Marca a mensagem recebida como lida e mostra "digitando…" para quem
+ * escreveu, enquanto o modelo pensa (a Meta remove o indicador ao enviar a
+ * resposta, ou após ~25 s). Melhor-esforço: nunca lança — um indicador que
+ * falhou não pode virar o fallback de "problema técnico" por cima da resposta.
+ */
+export async function sendTypingIndicator(input: {
+  phoneNumberId: string;
+  accessToken: string;
+  messageId: string;
+}): Promise<boolean> {
+  try {
+    const response = await fetch(`${GRAPH_API}/${input.phoneNumberId}/messages`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${input.accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        messaging_product: 'whatsapp',
+        status: 'read',
+        message_id: input.messageId,
+        typing_indicator: { type: 'text' },
+      }),
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!response.ok) console.warn(`[whatsapp] typing indicator recusado: HTTP ${response.status}`);
+    return response.ok;
+  } catch (error) {
+    console.warn('[whatsapp] typing indicator falhou:', error);
+    return false;
+  }
+}

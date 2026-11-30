@@ -10,6 +10,28 @@ no commit correspondente — ver "Versionamento" no `CLAUDE.md`.
 > "primeira versão" do produto — o app já estava em uso real pela família
 > (issues #18–#59, ver `roadmap-ia-issues-2026-09` na memória do projeto).
 
+## [1.7.0] - 2026-11-30
+
+### Alterado
+- **Bot do WhatsApp no Claude Sonnet 5.5, com o Gemini de reserva.** O bot
+  não dava uma resposta de IA desde 17/09 (toda mensagem caía no fallback de
+  "probleminha técnico"), e mesmo antes levava de 10 a 42 s por resposta.
+  `_shared/claude.ts` foi atualizado para o modelo atual: sem `temperature`
+  (rejeitado), `effort: low` para chat, cache de prompt (prefixo fixo do
+  system prompt + breakpoint automático no loop de tools), retentativa com
+  backoff em 408/429/5xx/529, leitura de blocos por tipo, recusa tratada e
+  fallback de recusa no servidor (`fallbacks: "default"`). `aiProvider.ts`
+  passa a trocar de provedor automaticamente quando o principal falha — só
+  se nenhuma tool rodou ainda, para não repetir uma escrita.
+
+### Adicionado
+- **"digitando…" no WhatsApp** assim que a mensagem chega
+  (`sendTypingIndicator`), para a espera não parecer bot quebrado.
+- **Falhas do bot registradas no banco:** `whatsapp_messages.kind = 'error'`
+  com o erro em `payload.error` (`20261130150000_whatsapp_error_kind.sql`).
+  Antes a falha só existia no log da edge function. Respostas dadas pelo
+  provedor de reserva levam `payload.fallback_from`.
+
 ## [1.6.0] - 2026-11-30
 
 ### Adicionado
