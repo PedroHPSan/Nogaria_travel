@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { selectOverdueItemsForCheckin, type CheckinCandidate } from '../checkinScheduler.ts';
+import { isCheckinEligible, selectOverdueItemsForCheckin, type CheckinCandidate } from '../checkinScheduler.ts';
 import { formatItineraryCheckin } from '../formatter.ts';
 
 function item(overrides: Partial<CheckinCandidate> = {}): CheckinCandidate {
@@ -130,5 +130,19 @@ describe('formatItineraryCheckin', () => {
     expect(text).toContain('*14:00* • Space Mountain');
     expect(text).toContain('*15:30* • Almoço');
     expect(text).toContain('Rolou tudo?');
+  });
+});
+
+describe('isCheckinEligible', () => {
+  it('pergunta sobre compromisso do dia (planejado/confirmado, ou campo ausente em item antigo)', () => {
+    expect(isCheckinEligible({ status: 'planned', counts_toward_completion: true })).toBe(true);
+    expect(isCheckinEligible({ status: 'confirmed', counts_toward_completion: null })).toBe(true);
+    expect(isCheckinEligible({})).toBe(true);
+  });
+
+  it('não pergunta sobre opcional, cancelado nem deslocamento/descanso', () => {
+    expect(isCheckinEligible({ status: 'optional' })).toBe(false);
+    expect(isCheckinEligible({ status: 'cancelled' })).toBe(false);
+    expect(isCheckinEligible({ status: 'planned', counts_toward_completion: false })).toBe(false);
   });
 });

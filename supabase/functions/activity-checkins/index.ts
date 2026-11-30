@@ -7,7 +7,12 @@ import {
   type ParticipantRow,
 } from '../_shared/tripContext.ts';
 import { isWithinQuietHours, localMinutesOfDay } from '../_shared/reminderScheduler.ts';
-import { selectOverdueItemsForCheckin, type CheckinCandidate } from '../_shared/checkinScheduler.ts';
+import {
+  isCheckinEligible,
+  selectOverdueItemsForCheckin,
+  type CheckinCandidate,
+  type CheckinEligibility,
+} from '../_shared/checkinScheduler.ts';
 import { formatItineraryCheckin } from '../_shared/formatter.ts';
 
 const json = (body: unknown, status = 200) =>
@@ -92,7 +97,7 @@ async function processTenant(
   const [itemsRes, lastCheckinRes] = await Promise.all([
     supabase
       .from('itinerary_items')
-      .select('id, date, time_start, time_end, title, participant_status')
+      .select('id, date, time_start, time_end, title, participant_status, status, counts_toward_completion')
       .eq('trip_id', trip.id)
       .in('date', [yesterdayIso, todayIso])
       .order('time_start', { ascending: true }),
@@ -107,7 +112,9 @@ async function processTenant(
   if (itemsRes.error) throw new Error(`Erro ao consultar roteiro: ${itemsRes.error.message}`);
   if (lastCheckinRes.error) throw new Error(`Erro ao consultar último check-in: ${lastCheckinRes.error.message}`);
 
-  const rawItems = (itemsRes.data ?? []) as (CheckinCandidate & { participant_status: Record<string, string> | null })[];
+  const rawItems = ((itemsRes.data ?? []) as (CheckinCandidate & CheckinEligibility & {
+    participant_status: Record<string, string> | null;
+  })[]).filter(isCheckinEligible);
   const itemIds = rawItems.map(i => i.id);
 
   // Itens já com uma linha em itinerary_item_outcomes (perguntados, pulados ou
