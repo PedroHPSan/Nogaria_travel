@@ -130,6 +130,23 @@ Layout:
 - `supabase/functions/_shared/` — `formatter.ts` (digest text, pure), `tripContext.ts` (context loader + system prompt; `localDateIso` is timezone-aware), `gemini.ts` (tool-calling loop, max 4 rounds), `tripTools.ts` (5 tools: `get_itinerary`/`get_tasks`/`get_flight_info` read; `mark_itinerary_item_done`/`complete_task` write — all args strictly validated before touching the DB), `whatsappClient.ts` (Meta send adapter).
 - Tables: `whatsapp_configs` and `whatsapp_messages` (both tenant-scoped RLS, same pattern as `ai_provider_configs`); `participants.whatsapp_phone` added in `20260825120000_whatsapp_integration.sql` and mapped in `participantMapper.ts`.
 
+### Provedor do bot: Claude Sonnet 5.5 com Gemini de reserva (2026-11-30)
+
+O bot ficou de 17/09 a 30/11 sem uma única resposta de IA (nenhuma linha em
+`ai_usage_logs` desde 17/09, mensagens chegando normalmente) — e ninguém viu,
+porque o fallback de "probleminha técnico" não era gravado. Desde então:
+`ai_provider_configs` da família aponta para `anthropic` / `claude-sonnet-5-5`;
+`aiProvider.chatWithConfiguredProvider` cai no outro provedor quando o
+principal lança erro **antes** de qualquer tool rodar (depois de uma tool de
+escrita, trocar repetiria a escrita — há teste); toda falha vira
+`whatsapp_messages.kind = 'error'` com `payload.error`, então
+`select * from whatsapp_messages where kind = 'error'` é o primeiro lugar para
+olhar. `claude.ts` segue em HTTP direto (não o SDK) porque roda em Deno e nos
+testes do vitest em Node. Regras do Sonnet 5.5 que quebram request se
+esquecidas: nada de `temperature`, nada de `thinking: disabled`, nada de
+`tool_choice` forçado; o turno do assistente volta inteiro (com os blocos
+`thinking`) no loop de tools.
+
 ### Avisos de atividade e caminho quente do bot (2026-09-06)
 
 Duas frentes aplicadas sobre o bot acima: latência/acurácia do caminho quente, e avisos de atividade **por horário** (o digest já cobria o *por dia*).
