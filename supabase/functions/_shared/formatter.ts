@@ -281,3 +281,16 @@ export function formatBudgetCheckinMessage(dateIso: string, estimatedUsd: number
   lines.push('Quanto vocês gastaram de fato? Me conta que eu já registro (ex: "gastei 45 dólares no almoço").');
   return lines.join('\n');
 }
+
+/**
+ * Converte o Markdown que o modelo às vezes escreve para a formatação do
+ * WhatsApp: `**negrito**` → `*negrito*`, `__itálico__` → `_itálico_` e
+ * títulos `## Título` → `*Título*`. Sem isso a família vê os asteriscos
+ * duplos literalmente (o WhatsApp só entende um).
+ */
+export function toWhatsappMarkdown(text: string): string {
+  return text
+    .replace(/\*\*(.+?)\*\*/g, '*$1*')
+    .replace(/__(.+?)__/g, '_$1_')
+    .replace(/^#{1,6}\s+(.+)$/gm, '*$1*');
+}

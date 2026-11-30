@@ -156,3 +156,12 @@ describe('aiProvider — reserva entre provedores', () => {
     expect(fetchMock.mock.calls.every(([url]) => String(url).includes('anthropic'))).toBe(true);
   });
 });
+
+describe('toWhatsappMarkdown', () => {
+  it('troca o Markdown do modelo pela formatação do WhatsApp', async () => {
+    const { toWhatsappMarkdown } = await import('../formatter.ts');
+    expect(toWhatsappMarkdown('- **10:00:** visita à **Catedral**')).toBe('- *10:00:* visita à *Catedral*');
+    expect(toWhatsappMarkdown('## Roteiro de hoje\n__devagar__')).toBe('*Roteiro de hoje*\n_devagar_');
+    expect(toWhatsappMarkdown('*já no formato* e _itálico_')).toBe('*já no formato* e _itálico_');
+  });
+});

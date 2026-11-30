@@ -2,6 +2,7 @@ import { createClient, type SupabaseClient } from 'jsr:@supabase/supabase-js@2';
 import { extractJsonFromDocument, resolveGeminiModel, type ChatMessage } from '../_shared/gemini.ts';
 import { chatWithConfiguredProvider } from '../_shared/aiProvider.ts';
 import { downloadMedia, sendTextMessage, sendTypingIndicator } from '../_shared/whatsappClient.ts';
+import { toWhatsappMarkdown } from '../_shared/formatter.ts';
 import { fetchTripContext, buildSystemPrompt, localDateIso } from '../_shared/tripContext.ts';
 import { createToolExecutor, TOOL_DECLARATIONS } from '../_shared/tripTools.ts';
 import { stagePendingWrite } from '../_shared/pendingWrites.ts';
@@ -453,11 +454,11 @@ async function handleMessage(supabase: SupabaseClient, msg: IncomingTextMessage)
   });
 
   let quotaFooter: { quota: 'warning' } | null = null;
-  let outgoing = text;
+  let outgoing = toWhatsappMarkdown(text);
   if (quota.kind === 'warning') {
     await notifyAdminQuota(supabase, config, msg.phoneNumberId, quota, now);
     if (!(await quotaNoticeSentToday(supabase, config.tenant_id, msg.from, 'warning', now))) {
-      outgoing = `${text}\n\n${formatQuotaWarning(quota)}`;
+      outgoing = `${outgoing}\n\n${formatQuotaWarning(quota)}`;
       quotaFooter = { quota: 'warning' };
     }
   }
