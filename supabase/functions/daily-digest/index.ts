@@ -10,7 +10,7 @@ import {
   type DigestMode,
 } from '../_shared/tripContext.ts';
 import { formatDailyDigest, formatBudgetCheckinMessage } from '../_shared/formatter.ts';
-import { fetchDailyWeather } from '../_shared/weather.ts';
+import { fetchDailyWeather, weatherPointForDay } from '../_shared/weather.ts';
 import { fetchParkDayStatus } from '../_shared/parkStatus.ts';
 import { formatConditionsAlertMessage, selectConditionAlerts } from '../_shared/conditionsAlert.ts';
 
@@ -116,7 +116,12 @@ async function sendDigestForTrigger(
     }
 
     const child = youngestWithHeight(ctx.participants);
-    const weather = await fetchDailyWeather({ destination: ctx.trip.destination_main, dateIso, timeZone: config.timezone });
+    const weather = await fetchDailyWeather({
+      destination: ctx.trip.destination_main,
+      dateIso,
+      timeZone: config.timezone,
+      point: weatherPointForDay(ctx.todayItems),
+    });
 
     // Parque predominante do dia (mais itens) — best-effort, nunca bloqueia o digest.
     const parkCounts = new Map<string, number>();
@@ -301,7 +306,12 @@ async function checkConditionsAlert(
       .limit(1);
     const alreadyAlertedToday = (recentAlert?.length ?? 0) > 0;
 
-    const weather = await fetchDailyWeather({ destination: ctx.trip.destination_main, dateIso: todayIso, timeZone: config.timezone });
+    const weather = await fetchDailyWeather({
+      destination: ctx.trip.destination_main,
+      dateIso: todayIso,
+      timeZone: config.timezone,
+      point: weatherPointForDay(ctx.todayItems),
+    });
 
     const parkCounts = new Map<string, number>();
     for (const i of ctx.todayItems) {

@@ -56,14 +56,51 @@ async function geocode(destination: string): Promise<{ latitude: number; longitu
   return first ? { latitude: first.latitude, longitude: first.longitude } : null;
 }
 
+export interface WeatherPoint {
+  latitude: number;
+  longitude: number;
+}
+
+/**
+ * Onde a família está no dia: coordenadas do primeiro item com lat/lng na
+ * cidade que mais aparece no roteiro daquele dia. Viagem de várias cidades
+ * (Madri → Toledo → Mar Menor → Roma) não tem um "destino" só, e o geocode
+ * por nome erra cidades homônimas (Toledo, Ohio; Cartagena, Colômbia) —
+ * coordenada do próprio roteiro não tem essa ambiguidade.
+ */
+export function weatherPointForDay(
+  items: { city?: unknown; lat?: unknown; lng?: unknown }[],
+): WeatherPoint | null {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    const city = typeof item.city === 'string' ? item.city.trim() : '';
+    if (city) counts.set(city, (counts.get(city) ?? 0) + 1);
+  }
+  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([city]) => city);
+  const withPoint = (city: string | null) =>
+    items.find(i => {
+      if (city !== null && (typeof i.city !== 'string' || i.city.trim() !== city)) return false;
+      return Number.isFinite(Number(i.lat)) && Number.isFinite(Number(i.lng)) && i.lat !== null && i.lng !== null;
+    });
+
+  for (const city of ranked) {
+    const hit = withPoint(city);
+    if (hit) return { latitude: Number(hit.lat), longitude: Number(hit.lng) };
+  }
+  const any = withPoint(null);
+  return any ? { latitude: Number(any.lat), longitude: Number(any.lng) } : null;
+}
+
 /** Previsão do dia (min/max/chuva) para o destino, ou null se não der pra resolver. */
 export async function fetchDailyWeather(input: {
   destination: string;
   dateIso: string;
   timeZone: string;
+  /** Coordenadas do dia (weatherPointForDay); quando presentes, dispensam o geocode do destino. */
+  point?: WeatherPoint | null;
 }): Promise<WeatherSummary | null> {
   try {
-    const point = await geocode(input.destination);
+    const point = input.point ?? (await geocode(input.destination));
     if (!point) return null;
 
     const url =

@@ -18,6 +18,22 @@ export interface CheckinCandidate {
   title: string;
 }
 
+export interface CheckinEligibility {
+  status?: string | null;
+  counts_toward_completion?: boolean | null;
+}
+
+/**
+ * Só vale perguntar "isso rolou?" sobre o que era compromisso do dia. Item
+ * opcional ("Opção: Murcia") não realizado não é pendência, cancelado já foi
+ * decidido, e deslocamento/descanso (counts_toward_completion = false) não é
+ * atividade — perguntar se "Táxi até o Fórum" rolou é ruído.
+ */
+export function isCheckinEligible(item: CheckinEligibility): boolean {
+  if (item.status === 'optional' || item.status === 'cancelled') return false;
+  return item.counts_toward_completion !== false;
+}
+
 const MINUTES_PER_DAY = 1440;
 const DEFAULT_DURATION_MINUTES = 30;
 
