@@ -41,7 +41,7 @@ export interface TripContext {
  */
 export const ITINERARY_COLUMNS =
   'id, date, time_start, time_end, title, category, city, park, notes, min_height_cm, ' +
-  'reminder_minutes_before, recommended_arrival_min_before, external_entity_id, estimated_cost, currency';
+  'reminder_minutes_before, recommended_arrival_min_before, external_entity_id, estimated_cost, currency, lat, lng';
 
 /** Data local (YYYY-MM-DD) no fuso informado. */
 export function localDateIso(now: Date, timeZone: string): string {
