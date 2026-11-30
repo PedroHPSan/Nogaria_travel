@@ -1,7 +1,7 @@
 import { createClient, type SupabaseClient } from 'jsr:@supabase/supabase-js@2';
 import { extractJsonFromDocument, resolveGeminiModel, type ChatMessage } from '../_shared/gemini.ts';
 import { chatWithConfiguredProvider } from '../_shared/aiProvider.ts';
-import { downloadMedia, sendTextMessage } from '../_shared/whatsappClient.ts';
+import { downloadMedia, sendTextMessage, sendTypingIndicator } from '../_shared/whatsappClient.ts';
 import { fetchTripContext, buildSystemPrompt, localDateIso } from '../_shared/tripContext.ts';
 import { createToolExecutor, TOOL_DECLARATIONS } from '../_shared/tripTools.ts';
 import { stagePendingWrite } from '../_shared/pendingWrites.ts';
@@ -425,7 +425,7 @@ async function handleMessage(supabase: SupabaseClient, msg: IncomingTextMessage)
     .maybeSingle();
 
   const history = await loadHistory(supabase, config.tenant_id, msg.from, msg.waMessageId);
-  const { text, usage, provider, model, costUsd } = await chatWithConfiguredProvider({
+  const { text, usage, provider, model, costUsd, fallbackFrom } = await chatWithConfiguredProvider({
     config: aiConfig ?? { provider: 'gemini', model_name: null, temperature: 0.4 },
     keys: { geminiApiKey, claudeApiKey },
     systemPrompt: buildSystemPrompt(ctx, todayIso, config.timezone, now),
@@ -480,7 +480,9 @@ async function handleMessage(supabase: SupabaseClient, msg: IncomingTextMessage)
       sender_phone: msg.from,
       body: outgoing,
       kind: 'chat',
-      ...(quotaFooter ? { payload: quotaFooter } : {}),
+      ...(quotaFooter || fallbackFrom
+        ? { payload: { ...(quotaFooter ?? {}), ...(fallbackFrom ? { fallback_from: fallbackFrom } : {}) } }
+        : {}),
     });
 
     await supabase.from('ai_usage_logs').insert({
@@ -644,25 +646,66 @@ async function quotaNoticeSentToday(
  * falha do Gemini ou do banco vira silêncio absoluto do lado da família — o
  * pior modo de falha possível, porque é indistinguível de "o bot ignorou".
  */
-async function sendFallback(msg: Pick<IncomingTextMessage, 'from' | 'phoneNumberId'>): Promise<boolean> {
+async function sendFallback(
+  supabase: SupabaseClient,
+  msg: Pick<IncomingTextMessage, 'from' | 'phoneNumberId' | 'waMessageId'>,
+  error: unknown,
+): Promise<boolean> {
+  const text = 'Ops, tive um probleminha técnico aqui e não consegui responder agora. 😅 Manda de novo em instantes?';
+  let sent: { waMessageId: string | null } | null = null;
   try {
-    await sendTextMessage({
+    sent = await sendTextMessage({
       phoneNumberId: msg.phoneNumberId,
       accessToken: Deno.env.get('META_WA_TOKEN') ?? '',
       to: msg.from,
-      text: 'Ops, tive um probleminha técnico aqui e não consegui responder agora. 😅 Manda de novo em instantes?',
+      text,
     });
-    return true;
-  } catch (error) {
-    console.error(`[whatsapp-webhook] Falha ao enviar fallback para ${msg.from}:`, error);
-    return false;
+  } catch (sendError) {
+    console.error(`[whatsapp-webhook] Falha ao enviar fallback para ${msg.from}:`, sendError);
   }
+  // Antes, a falha só ia para o log da function — invisível no banco, o que
+  // fez o bot passar dois meses sem responder sem ninguém notar. kind 'error'
+  // fica fora do histórico do modelo (loadHistory filtra kind = 'chat').
+  try {
+    const { data: cfg } = await supabase
+      .from('whatsapp_configs')
+      .select('tenant_id')
+      .eq('phone_number_id', msg.phoneNumberId)
+      .maybeSingle();
+    if (cfg?.tenant_id) {
+      await supabase.from('whatsapp_messages').insert({
+        tenant_id: cfg.tenant_id,
+        wa_message_id: sent?.waMessageId ?? null,
+        direction: 'outbound',
+        sender_phone: msg.from,
+        body: text,
+        kind: 'error',
+        payload: {
+          error: (error instanceof Error ? error.message : String(error)).slice(0, 500),
+          inbound_wa_message_id: msg.waMessageId,
+          fallback_delivered: sent !== null,
+        },
+      });
+    }
+  } catch (logError) {
+    console.warn('[whatsapp-webhook] Falha ao registrar o erro:', logError);
+  }
+  return sent !== null;
 }
 
 async function processMessages(supabase: SupabaseClient, messages: IncomingMessage[]): Promise<Record<string, string>> {
   const results: Record<string, string> = {};
   for (const msg of messages) {
     try {
+      // "digitando…" já no início: a resposta leva de 5 a 20 s, e sem sinal
+      // nenhum a família lê o silêncio como bot quebrado e manda de novo.
+      if (msg.kind === 'text') {
+        await sendTypingIndicator({
+          phoneNumberId: msg.phoneNumberId,
+          accessToken: Deno.env.get('META_WA_TOKEN') ?? '',
+          messageId: msg.waMessageId,
+        });
+      }
       results[msg.waMessageId] =
         msg.kind === 'location'
           ? await handleLocationMessage(supabase, msg)
@@ -672,7 +715,7 @@ async function processMessages(supabase: SupabaseClient, messages: IncomingMessa
     } catch (error) {
       // Falhas individuais ficam no log da function (Dashboard → Edge Functions → Logs).
       console.error(`[whatsapp-webhook] Falha ao processar ${msg.waMessageId}:`, error);
-      results[msg.waMessageId] = msg.kind !== 'location' && (await sendFallback(msg)) ? 'error:fallback-enviado' : 'error';
+      results[msg.waMessageId] = msg.kind !== 'location' && (await sendFallback(supabase, msg, error)) ? 'error:fallback-enviado' : 'error';
     }
     console.log(`[whatsapp-webhook] ${msg.waMessageId}: ${results[msg.waMessageId]}`);
   }
