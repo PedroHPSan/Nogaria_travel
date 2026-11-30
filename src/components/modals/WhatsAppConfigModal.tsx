@@ -11,7 +11,7 @@ interface WhatsAppConfigModalProps {
   onClose: () => void;
 }
 
-const TIMEZONES = ['America/Sao_Paulo', 'America/Manaus', 'America/Belem', 'America/Fortaleza', 'America/New_York', 'America/Los_Angeles', 'Europe/Lisbon', 'Europe/Paris'];
+const TIMEZONES = ['America/Sao_Paulo', 'America/Manaus', 'America/Belem', 'America/Fortaleza', 'America/New_York', 'America/Los_Angeles', 'Europe/Lisbon', 'Europe/Madrid', 'Europe/Rome', 'Europe/Paris'];
 
 const inputClass = 'w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500';
 
