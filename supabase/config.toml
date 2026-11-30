@@ -407,6 +407,10 @@ verify_jwt = false
 [functions.trip-report]
 verify_jwt = false
 
+# Mensagens programadas da viagem (teasers e "clima do dia"). Pública, gated por x-cron-secret (Vercel Cron).
+[functions.trip-broadcasts]
+verify_jwt = false
+
 # [edge_runtime.secrets]
 # secret_key = "env(SECRET_VALUE)"
 
