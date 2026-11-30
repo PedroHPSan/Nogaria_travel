@@ -10,6 +10,33 @@ no commit correspondente — ver "Versionamento" no `CLAUDE.md`.
 > "primeira versão" do produto — o app já estava em uso real pela família
 > (issues #18–#59, ver `roadmap-ia-issues-2026-09` na memória do projeto).
 
+## [1.6.0] - 2026-11-30
+
+### Adicionado
+- **Viagem "Espanha e Roma — Natal 2026"** (11 a 31/12): roteiro completo
+  de 21 dias (89 itens com horários, dicas, plano B e coordenadas), 18
+  tarefas, voos, hospedagens e o calendário de mensagens do assessor, em
+  `src/services/viagens/espanhaRoma2026.ts`. O seed
+  `supabase/seeds/viagem_espanha_roma_2026-12.sql` é gerado por
+  `scripts/gerarSeedViagemEspanhaRoma.ts`, cria a viagem, importa Bárbara e
+  Gabriela da viagem anterior, cadastra e convida a Valentina (contatos pela
+  sessão do psql, fora do repositório) e liga o bot no fuso `Europe/Madrid`. Documentação em `docs/viagens/espanha-roma-2026.md`.
+- **Mensagens programadas da viagem** (`trip_broadcasts`): teasers antes do
+  embarque e o "clima do dia" durante a viagem, num instante exato, com
+  `{nome}` personalizado e envio único por pessoa
+  (`trip_broadcast_deliveries`). Edge function `trip-broadcasts` + Vercel
+  Cron `12,27,42,57 * * * *`. Menor nunca recebe.
+
+### Alterado
+- **Clima do digest pela cidade do dia**, não pelo destino da viagem:
+  `weatherPointForDay` usa as coordenadas do roteiro. Viagem de várias
+  cidades não tem um destino só, e o geocode por nome errava homônimas
+  (Toledo, Ohio; Cartagena, Colômbia).
+- **Check-in "isso rolou?" só sobre compromissos**: itens opcionais,
+  cancelados e deslocamento/descanso (`counts_toward_completion = false`)
+  deixam de ser perguntados.
+- Fusos `Europe/Madrid` e `Europe/Rome` na configuração do bot.
+
 ## [1.5.0] - 2026-09-15
 
 ### Adicionado

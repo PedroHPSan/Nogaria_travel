@@ -201,6 +201,40 @@ anteriores pediam "editar o TS e regerar" no cabeçalho sem que existisse um
 gerador. A lista de colunas do `insert`, os casts do `select` e o alias do
 `values` saem todos de uma constante só (`COLUNAS`).
 
+### Viagem Espanha e Roma e mensagens programadas (2026-11-30)
+
+Segunda viagem da família (11 a 31/12/2026, Madri → Toledo → Mar Menor →
+Roma → Hospital de Órbigo → Salamanca → Segóvia → Madri). Diferente dos dias
+de parque, é uma viagem **inteira** num módulo só:
+`src/services/viagens/espanhaRoma2026.ts` (roteiro, tarefas, voos,
+hospedagens, mensagens) → `npx vite-node scripts/gerarSeedViagemEspanhaRoma.ts`
+→ `supabase/seeds/viagem_espanha_roma_2026-12.sql`. O seed embute os dados como
+JSON e lê com `jsonb_to_recordset` (sem escapar texto à mão); descobre o tenant
+pelo par Bárbara + Gabriela, importa as duas copiando o cadastro mais recente,
+cria a Valentina (data de nascimento **provisória**), insere o convite em
+`tenant_invites` — e-mail e WhatsApp dela vêm da sessão (`set
+nogaria.valentina_email/phone`), nunca do arquivo: contato pessoal não entra no
+repositório, e há teste barrando e-mail/telefone no SQL gerado — e muda `whatsapp_configs.timezone` para `Europe/Madrid` —
+voltar depois da viagem. Há teste garantindo que o SQL commitado é igual ao
+gerado. Validado de ponta a ponta contra um Postgres 16 local com todas as
+migrations (duas execuções seguidas: idempotente).
+
+**`trip_broadcasts`** (`20261130120000_trip_broadcasts.sql`) é o "assessor":
+mensagens num instante exato (`send_at timestamptz`, não hora local — os
+teasers saem no fuso do Brasil e as da viagem no da Europa), com `{nome}`
+trocado pelo apelido de cada destinatário. Edge function `trip-broadcasts`
+(Vercel Cron `12,27,42,57`), lógica pura em `_shared/broadcastScheduler.ts`.
+Mesmo padrão de idempotência de `activity_reminders`: reserva em
+`trip_broadcast_deliveries` (unique por mensagem+pessoa), envia, apaga a
+reserva se falhar; mensagem com mais de 6h de atraso é descartada (fora de
+contexto). Menor nunca recebe, nem listado. `participant_ids` vazio = todos os
+adultos com WhatsApp — por isso o seed **desliga** uma mensagem dirigida a
+alguém que não foi encontrado, em vez de deixá-la virar geral.
+
+Junto: o clima do digest passou a vir da cidade do dia (`weatherPointForDay`,
+pelas `lat`/`lng` do roteiro) e o check-in "isso rolou?" ignora itens
+`optional`/`cancelled` e deslocamentos (`isCheckinEligible`).
+
 **Colunas e índices novos** (`20260906120000_bot_performance_and_reminders.sql`): índice composto `whatsapp_messages (tenant_id, sender_phone, created_at desc)` — o `loadHistory` filtrava por três coisas com índices de coluna única; `whatsapp_messages.kind` (`chat`/`digest`/`reminder`), com `loadHistory` filtrando `kind = 'chat'` para que digests e avisos não entrem no histórico do modelo como turnos de conversa; `itinerary_items (trip_id, date, time_start)`; `ai_usage_logs.latency_ms`/`tool_rounds`/`tools_called`, porque sem separar "quantas rodadas de tool" de "quantos tokens" não dá para saber se uma resposta lenta foi o modelo ou o número de idas e vindas (é sempre o número de idas e vindas). Leituras (`get_tasks`, `get_flight_info`, `get_itinerary`) ganharam `limit`.
 
 Não há índice GIN de trigrama de propósito: as buscas já são pré-filtradas por `trip_id`, o que reduz o conjunto a algumas centenas de linhas curtas. Um GIN exigiria um wrapper `IMMUTABLE` de `unaccent` e só compensa uma ordem de grandeza acima deste volume.
