@@ -11,8 +11,6 @@
 name: Deploy (produção)
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -25,6 +23,7 @@ jobs:
   verificar:
     name: Lint, typecheck, build e testes
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -39,6 +38,7 @@ jobs:
   deploy:
     name: vercel deploy --prod
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: verificar
     environment:
       name: producao

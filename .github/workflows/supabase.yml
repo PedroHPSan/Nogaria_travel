@@ -20,11 +20,6 @@
 name: Supabase
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'supabase/migrations/**'
-      - 'supabase/functions/**'
   workflow_dispatch:
     inputs:
       migrations:
@@ -63,6 +58,7 @@ jobs:
   migracoes:
     name: Migrations (db push)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
     steps:
@@ -111,6 +107,7 @@ jobs:
   seed:
     name: Seed (SQL de supabase/seeds/)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: migracoes
     if: github.event_name == 'workflow_dispatch'
     env:
@@ -188,6 +185,7 @@ jobs:
   funcoes:
     name: Edge functions
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: migracoes
     env:
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
@@ -267,6 +265,7 @@ jobs:
   whatsapp:
     name: Digest por WhatsApp (todos os participantes)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     # Depois do seed de propósito: mandar o roteiro antes de aplicá-lo
     # entregaria a versão velha para a família inteira.
     needs: seed

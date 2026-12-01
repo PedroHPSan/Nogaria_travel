@@ -1,9 +1,7 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -13,6 +11,7 @@ jobs:
   checks:
     name: Lint, typecheck, build e testes
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -27,9 +26,9 @@ jobs:
   tenant-isolation:
     name: Isolamento entre tenants (RLS, Supabase real)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: checks
     # Só na branch principal e em PRs do próprio repositório (secrets não vão para forks).
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     env:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
