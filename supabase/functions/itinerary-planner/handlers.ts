@@ -226,7 +226,7 @@ export async function handleStartScratch(ctx: PlannerContext, body: Record<strin
   const secErr = validateScratchFreeText(params);
   if (secErr) return secErr;
 
-  const override = parseProviderOverride(body.provider_override);
+  const override = parseProviderOverride(body.provider_override ?? body.provider_config);
   const effectiveConfig = applyProviderOverride(ctx.aiCtx.config, override);
   const initialFindings = buildInitialScratchFindings(params);
 
@@ -354,7 +354,7 @@ export async function handleImportPdf(ctx: PlannerContext, body: Record<string, 
   if ('error' in loaded) return loaded.error;
 
   const extractedRes = await extractDocumentWithConfiguredProvider({
-    config: applyProviderOverride(ctx.aiCtx.config, body.provider_override),
+    config: applyProviderOverride(ctx.aiCtx.config, body.provider_override ?? body.provider_config),
     keys: ctx.keys,
     mimeType: 'application/pdf',
     base64: toBase64(loaded.bytes),
@@ -474,7 +474,7 @@ export async function handleGenerateDraftBlock(ctx: PlannerContext, body: Record
   ]);
   const savedOverride = (session.parameters as Record<string, unknown> | null)?.provider_override;
   const llmRes = await chatWithConfiguredProvider({
-    config: applyProviderOverride(ctx.aiCtx.config, body.provider_override ?? savedOverride),
+    config: applyProviderOverride(ctx.aiCtx.config, body.provider_override ?? body.provider_config ?? savedOverride),
     keys: ctx.keys,
     systemPrompt: buildBlockPlannerSystemPrompt({ destination: ctx.trip.destination_main, startDate: ctx.trip.start_date, endDate: ctx.trip.end_date, currency: ctx.trip.currency_base, minorsSummary: blockCtx.minorsSummary }),
     history: [],
