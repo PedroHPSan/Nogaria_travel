@@ -3,12 +3,22 @@ import { BaseModal } from './BaseModal';
 import type { Task, Decision, Participant } from '../../types/database.types';
 import { todayLocalIso } from '../../services/dateUtils';
 
+const TASK_PRIORITY_OPTIONS: readonly Task['priority'][] = ['high', 'medium', 'low'];
+const TASK_CATEGORY_OPTIONS: readonly Task['category'][] = [
+  'logistics',
+  'finance',
+  'tickets',
+  'documents',
+  'shopping',
+  'general',
+];
+
 interface TaskDecisionModalProps {
   isOpen: boolean;
   onClose: () => void;
   mode: 'task' | 'decision';
-  onSaveTask: (task: any) => void;
-  onSaveDecision: (decision: any) => void;
+  onSaveTask: (task: Omit<Task, 'id' | 'created_at'>) => void;
+  onSaveDecision: (decision: Omit<Decision, 'id'>) => void;
   initialTaskData?: Task | null;
   initialDecisionData?: Decision | null;
   participants: Participant[];
@@ -177,7 +187,10 @@ export const TaskDecisionModal: React.FC<TaskDecisionModalProps> = ({
                 <label className="block text-ink-300 font-semibold mb-1">Prioridade</label>
                 <select
                   value={taskPriority}
-                  onChange={e => setTaskPriority(e.target.value as any)}
+                  onChange={e => {
+                    const next = TASK_PRIORITY_OPTIONS.find(opt => opt === e.target.value);
+                    if (next) setTaskPriority(next);
+                  }}
                   className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
                 >
                   <option value="high">🔥 Alta Prioridade</option>
@@ -190,7 +203,10 @@ export const TaskDecisionModal: React.FC<TaskDecisionModalProps> = ({
                 <label className="block text-ink-300 font-semibold mb-1">Categoria da Pendência</label>
                 <select
                   value={taskCategory}
-                  onChange={e => setTaskCategory(e.target.value as any)}
+                  onChange={e => {
+                    const next = TASK_CATEGORY_OPTIONS.find(opt => opt === e.target.value);
+                    if (next) setTaskCategory(next);
+                  }}
                   className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
                 >
                   <option value="logistics">🚗 Logística / Transportes</option>

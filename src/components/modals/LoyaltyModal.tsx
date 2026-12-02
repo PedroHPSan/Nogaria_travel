@@ -5,7 +5,7 @@ import type { LoyaltyAccount, Participant } from '../../types/database.types';
 interface LoyaltyModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (acc: any) => void;
+  onSave: (acc: Omit<LoyaltyAccount, 'id'>) => void;
   initialData?: LoyaltyAccount | null;
   participants: Participant[];
   tripId: string;

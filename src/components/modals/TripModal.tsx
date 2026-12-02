@@ -1,11 +1,14 @@
 import React, { useState } from 'react';
 import { BaseModal } from './BaseModal';
 import { Sparkles, Globe } from 'lucide-react';
+import type { Trip } from '../../types/database.types';
+
+const CURRENCY_OPTIONS: readonly Trip['currency_base'][] = ['USD', 'BRL'];
 
 interface TripModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (trip: any) => void;
+  onSave: (trip: Omit<Trip, 'id' | 'created_at' | 'updated_at'>) => void;
   tenantId: string;
 }
 
@@ -19,7 +22,7 @@ export const TripModal: React.FC<TripModalProps> = ({
   const [destinationMain, setDestinationMain] = useState('');
   const [startDate, setStartDate] = useState('2026-09-01');
   const [endDate, setEndDate] = useState('2026-09-20');
-  const [currencyBase, setCurrencyBase] = useState<'USD' | 'BRL'>('USD');
+  const [currencyBase, setCurrencyBase] = useState<Trip['currency_base']>('USD');
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -102,7 +105,10 @@ export const TripModal: React.FC<TripModalProps> = ({
           <label className="block text-ink-300 font-semibold mb-1">Moeda Base do Projeto</label>
           <select
             value={currencyBase}
-            onChange={e => setCurrencyBase(e.target.value as any)}
+            onChange={e => {
+              const next = CURRENCY_OPTIONS.find(opt => opt === e.target.value);
+              if (next) setCurrencyBase(next);
+            }}
             className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500 font-semibold"
           >
             <option value="USD">Dólar Americano (USD)</option>

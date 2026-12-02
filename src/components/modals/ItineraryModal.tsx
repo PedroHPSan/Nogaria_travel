@@ -2,10 +2,18 @@ import React, { useState, useEffect } from 'react';
 import { BaseModal } from './BaseModal';
 import type { ItineraryItem, Participant } from '../../types/database.types';
 
+const ITINERARY_STATUS_OPTIONS: readonly ItineraryItem['status'][] = [
+  'planned',
+  'confirmed',
+  'optional',
+  'completed',
+  'cancelled',
+];
+
 interface ItineraryModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (item: any) => void;
+  onSave: (item: Omit<ItineraryItem, 'id'>) => void;
   initialData?: ItineraryItem | null;
   participants: Participant[];
   tripId: string;
@@ -192,7 +200,10 @@ export const ItineraryModal: React.FC<ItineraryModalProps> = ({
             <label className="block text-ink-300 font-semibold mb-1">Categoria da Atividade</label>
             <select
               value={category}
-              onChange={e => setCategory(e.target.value as any)}
+              onChange={e => {
+                const next = CATEGORY_OPTIONS.find(c => c.id === e.target.value);
+                if (next) setCategory(next.id);
+              }}
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500 font-medium"
             >
               {CATEGORY_OPTIONS.map(c => (
@@ -207,7 +218,10 @@ export const ItineraryModal: React.FC<ItineraryModalProps> = ({
             <label className="block text-ink-300 font-semibold mb-1">Status no Roteiro</label>
             <select
               value={status}
-              onChange={e => setStatus(e.target.value as any)}
+              onChange={e => {
+                const next = ITINERARY_STATUS_OPTIONS.find(opt => opt === e.target.value);
+                if (next) setStatus(next);
+              }}
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
             >
               <option value="planned">Planejada</option>

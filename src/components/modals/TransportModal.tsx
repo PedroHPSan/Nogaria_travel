@@ -2,10 +2,26 @@ import React, { useState, useEffect } from 'react';
 import { BaseModal } from './BaseModal';
 import type { TransportReservation, Participant } from '../../types/database.types';
 
+const TRANSPORT_TYPE_OPTIONS: readonly TransportReservation['type'][] = [
+  'rental_car',
+  'uber',
+  'transfer',
+  'hotel_shuttle',
+  'train',
+  'flight',
+  'other',
+];
+const TRANSPORT_STATUS_OPTIONS: readonly TransportReservation['status'][] = [
+  'reserved',
+  'active',
+  'completed',
+  'cancelled',
+];
+
 interface TransportModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (transport: any) => void;
+  onSave: (transport: Omit<TransportReservation, 'id'>) => void;
   initialData?: TransportReservation | null;
   participants: Participant[];
   tripId: string;
@@ -112,7 +128,10 @@ export const TransportModal: React.FC<TransportModalProps> = ({
             <label className="block text-ink-300 font-semibold mb-1">Tipo de Transporte *</label>
             <select
               value={type}
-              onChange={e => setType(e.target.value as any)}
+              onChange={e => {
+                const next = TRANSPORT_TYPE_OPTIONS.find(opt => opt === e.target.value);
+                if (next) setType(next);
+              }}
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500 font-semibold"
             >
               <option value="rental_car">Aluguel de Carro / SUV</option>
@@ -263,7 +282,10 @@ export const TransportModal: React.FC<TransportModalProps> = ({
             <label className="block text-ink-300 font-semibold mb-1">Status Reserva</label>
             <select
               value={status}
-              onChange={e => setStatus(e.target.value as any)}
+              onChange={e => {
+                const next = TRANSPORT_STATUS_OPTIONS.find(opt => opt === e.target.value);
+                if (next) setStatus(next);
+              }}
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
             >
               <option value="reserved">Reservado</option>

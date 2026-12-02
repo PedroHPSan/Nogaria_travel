@@ -2,10 +2,13 @@ import React, { useState, useEffect } from 'react';
 import { BaseModal } from './BaseModal';
 import type { Flight, Participant } from '../../types/database.types';
 
+const FLIGHT_CLASS_OPTIONS: readonly Flight['class_type'][] = ['economy', 'premium_economy', 'business', 'first'];
+const FLIGHT_STATUS_OPTIONS: readonly Flight['status'][] = ['booked', 'confirmed', 'changed', 'cancelled'];
+
 interface FlightModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (flight: any) => void;
+  onSave: (flight: Omit<Flight, 'id'>) => void;
   initialData?: Flight | null;
   participants: Participant[];
   tripId: string;
@@ -291,7 +294,10 @@ export const FlightModal: React.FC<FlightModalProps> = ({
             <label className="block text-ink-300 font-semibold mb-1">Classe da Cabine</label>
             <select
               value={classType}
-              onChange={e => setClassType(e.target.value as any)}
+              onChange={e => {
+                const next = FLIGHT_CLASS_OPTIONS.find(opt => opt === e.target.value);
+                if (next) setClassType(next);
+              }}
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
             >
               <option value="economy">Econômica</option>
@@ -305,7 +311,10 @@ export const FlightModal: React.FC<FlightModalProps> = ({
             <label className="block text-ink-300 font-semibold mb-1">Status do Voo</label>
             <select
               value={status}
-              onChange={e => setStatus(e.target.value as any)}
+              onChange={e => {
+                const next = FLIGHT_STATUS_OPTIONS.find(opt => opt === e.target.value);
+                if (next) setStatus(next);
+              }}
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
             >
               <option value="confirmed">Confirmado / Emitido</option>

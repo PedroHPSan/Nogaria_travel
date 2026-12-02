@@ -4,10 +4,14 @@ import type { GiftCard, Participant } from '../../types/database.types';
 import { calculateGiftCardNetCost } from '../../services/giftCardCalculator';
 import { todayLocalIso } from '../../services/dateUtils';
 
+const GIFT_CARD_STATUS_OPTIONS: readonly GiftCard['status'][] = ['active', 'used', 'expired'];
+
 interface GiftCardModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (card: any) => void;
+  onSave: (
+    card: Omit<GiftCard, 'id' | 'net_cost' | 'cashback_amount' | 'effective_savings' | 'effective_savings_pct'>
+  ) => void;
   initialData?: GiftCard | null;
   participants: Participant[];
   tripId: string;
@@ -250,7 +254,10 @@ export const GiftCardModal: React.FC<GiftCardModalProps> = ({
             <label className="block text-ink-300 font-semibold mb-1">Status</label>
             <select
               value={status}
-              onChange={e => setStatus(e.target.value as any)}
+              onChange={e => {
+                const next = GIFT_CARD_STATUS_OPTIONS.find(opt => opt === e.target.value);
+                if (next) setStatus(next);
+              }}
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
             >
               <option value="active">Ativo (Com Saldo)</option>
