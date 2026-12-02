@@ -2,10 +2,12 @@ import React, { useState, useEffect } from 'react';
 import { BaseModal } from './BaseModal';
 import type { Luggage, Participant } from '../../types/database.types';
 
+const LUGGAGE_TYPE_OPTIONS: readonly Luggage['type'][] = ['checked', 'carry_on', 'personal_item'];
+
 interface LuggageModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (luggage: any) => void;
+  onSave: (luggage: Omit<Luggage, 'id'>) => void;
   initialData?: Luggage | null;
   participants: Participant[];
   tripId: string;
@@ -94,7 +96,10 @@ export const LuggageModal: React.FC<LuggageModalProps> = ({
             <label className="block text-ink-300 font-semibold mb-1">Tipo de Bagagem *</label>
             <select
               value={type}
-              onChange={e => setType(e.target.value as any)}
+              onChange={e => {
+                const next = LUGGAGE_TYPE_OPTIONS.find(opt => opt === e.target.value);
+                if (next) setType(next);
+              }}
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500 font-semibold"
             >
               <option value="checked">🧳 Despachada (23kg)</option>

@@ -3,6 +3,7 @@ import { useTrip } from '../../context/TripContext';
 import { calculateGiftCardPortfolioSavings } from '../../services/giftCardCalculator';
 import { computePreparationScore } from '../../services/auditEngine';
 import { KpiCard } from '../../components/ui/KpiCard';
+import type { NavTab } from '../../components/Navigation';
 import {
   TrendingDown,
   Car,
@@ -13,7 +14,7 @@ import {
 } from 'lucide-react';
 
 interface DashboardViewProps {
-  onNavigate: (tab: any) => void;
+  onNavigate: (tab: NavTab) => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
@@ -53,6 +54,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
             </p>
           </div>
           <button
+            type="button"
             onClick={() => onNavigate('audit')}
             className="self-start md:self-center px-4 py-2.5 rounded-xl bg-info-600 hover:bg-info-500 text-white font-semibold text-xs shadow-lg shadow-info-600/30 transition flex items-center gap-2"
           >
@@ -110,6 +112,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
             Status dos Participantes da Viagem ({participants.length})
           </h3>
           <button
+            type="button"
             onClick={() => onNavigate('participants')}
             className="text-xs text-info-400 hover:text-info-300 font-medium"
           >

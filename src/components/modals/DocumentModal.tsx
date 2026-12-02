@@ -1,12 +1,21 @@
 import React, { useState } from 'react';
 import { BaseModal } from './BaseModal';
 import { Sparkles, FileText } from 'lucide-react';
-import type { Participant } from '../../types/database.types';
+import type { DocumentFile, Participant } from '../../types/database.types';
+
+const DOCUMENT_CATEGORY_OPTIONS: readonly DocumentFile['category'][] = [
+  'flight',
+  'hotel',
+  'car',
+  'ticket',
+  'insurance',
+  'personal',
+];
 
 interface DocumentModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (doc: any) => void;
+  onSave: (doc: Omit<DocumentFile, 'id' | 'uploaded_at'>) => void;
   participants: Participant[];
   tripId: string;
 }
@@ -19,7 +28,7 @@ export const DocumentModal: React.FC<DocumentModalProps> = ({
   tripId
 }) => {
   const [title, setTitle] = useState('');
-  const [category, setCategory] = useState<'flight' | 'hotel' | 'car' | 'ticket' | 'insurance' | 'personal'>('flight');
+  const [category, setCategory] = useState<DocumentFile['category']>('flight');
   const [fileUrl, setFileUrl] = useState('');
   const [linkedEntityType, setLinkedEntityType] = useState<'participant' | 'flight' | 'accommodation' | 'transport' | ''>('');
   const [linkedEntityId, setLinkedEntityId] = useState('');
@@ -101,7 +110,10 @@ export const DocumentModal: React.FC<DocumentModalProps> = ({
             <label className="block text-ink-300 font-semibold mb-1">Categoria do Arquivo</label>
             <select
               value={category}
-              onChange={e => setCategory(e.target.value as any)}
+              onChange={e => {
+                const next = DOCUMENT_CATEGORY_OPTIONS.find(opt => opt === e.target.value);
+                if (next) setCategory(next);
+              }}
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
             >
               <option value="flight">✈️ Passagem Aérea / Bilhete</option>

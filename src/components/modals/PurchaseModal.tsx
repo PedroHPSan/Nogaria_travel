@@ -5,10 +5,19 @@ import { Search } from 'lucide-react';
 import type { PurchaseItem, Participant } from '../../types/database.types';
 import type { PurchaseVerdict } from '../../types/purchase.types';
 
+const PURCHASE_PRIORITY_OPTIONS: readonly PurchaseItem['priority'][] = ['high', 'medium', 'low'];
+const PURCHASE_STATUS_OPTIONS: readonly PurchaseItem['status'][] = [
+  'planned',
+  'online_ordered',
+  'delivered_hotel',
+  'bought',
+  'cancelled',
+];
+
 interface PurchaseModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (purchase: any) => void;
+  onSave: (purchase: Omit<PurchaseItem, 'id'>) => void;
   initialData?: PurchaseItem | null;
   participants: Participant[];
   tripId: string;
@@ -152,7 +161,10 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
             <label className="block text-ink-300 font-semibold mb-1">Categoria *</label>
             <select
               value={category}
-              onChange={e => setCategory(e.target.value as any)}
+              onChange={e => {
+                const next = CATEGORIES.find(c => c.id === e.target.value);
+                if (next) setCategory(next.id);
+              }}
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
             >
               {CATEGORIES.map(c => (
@@ -292,7 +304,10 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
             <label className="block text-ink-300 font-semibold mb-1">Nível de Prioridade</label>
             <select
               value={priority}
-              onChange={e => setPriority(e.target.value as any)}
+              onChange={e => {
+                const next = PURCHASE_PRIORITY_OPTIONS.find(opt => opt === e.target.value);
+                if (next) setPriority(next);
+              }}
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
             >
               <option value="high">🔥 Alta Prioridade (Essencial)</option>
@@ -305,7 +320,10 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
             <label className="block text-ink-300 font-semibold mb-1">Status da Compra</label>
             <select
               value={status}
-              onChange={e => setStatus(e.target.value as any)}
+              onChange={e => {
+                const next = PURCHASE_STATUS_OPTIONS.find(opt => opt === e.target.value);
+                if (next) setStatus(next);
+              }}
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
             >
               <option value="planned">Planejado</option>

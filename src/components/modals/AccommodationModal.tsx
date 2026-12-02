@@ -2,10 +2,12 @@ import React, { useState, useEffect } from 'react';
 import { BaseModal } from './BaseModal';
 import type { Accommodation, Participant } from '../../types/database.types';
 
+const ACCOMMODATION_STATUS_OPTIONS: readonly Accommodation['status'][] = ['confirmed', 'planning', 'replaced', 'cancelled'];
+
 interface AccommodationModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (accommodation: any) => void;
+  onSave: (accommodation: Omit<Accommodation, 'id'>) => void;
   initialData?: Accommodation | null;
   participants: Participant[];
   tripId: string;
@@ -280,7 +282,10 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
             <label className="block text-ink-300 font-semibold mb-1">Status da Hospedagem</label>
             <select
               value={status}
-              onChange={e => setStatus(e.target.value as any)}
+              onChange={e => {
+                const next = ACCOMMODATION_STATUS_OPTIONS.find(opt => opt === e.target.value);
+                if (next) setStatus(next);
+              }}
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
             >
               <option value="confirmed">Confirmada (Ativa)</option>

@@ -3,10 +3,13 @@ import { BaseModal } from './BaseModal';
 import type { Expense, Participant } from '../../types/database.types';
 import { todayLocalIso } from '../../services/dateUtils';
 
+const EXPENSE_CURRENCY_OPTIONS: readonly Expense['currency'][] = ['USD', 'BRL'];
+const EXPENSE_STATUS_OPTIONS: readonly Expense['status'][] = ['paid', 'pending', 'reimbursed'];
+
 interface ExpenseModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (expense: any) => void;
+  onSave: (expense: Omit<Expense, 'id'>) => void;
   initialData?: Expense | null;
   participants: Participant[];
   tripId: string;
@@ -36,7 +39,7 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
 }) => {
   const [description, setDescription] = useState('');
   const [amount, setAmount] = useState<number | ''>(100);
-  const [currency, setCurrency] = useState<'USD' | 'BRL'>('USD');
+  const [currency, setCurrency] = useState<Expense['currency']>('USD');
   const [exchangeRate, setExchangeRate] = useState<number>(defaultExchangeRate);
   const [category, setCategory] = useState<Expense['category']>('food');
   const [paidById, setPaidById] = useState('');
@@ -136,7 +139,10 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
             <label className="block text-ink-300 font-semibold mb-1">Moeda</label>
             <select
               value={currency}
-              onChange={e => setCurrency(e.target.value as any)}
+              onChange={e => {
+                const next = EXPENSE_CURRENCY_OPTIONS.find(opt => opt === e.target.value);
+                if (next) setCurrency(next);
+              }}
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500 font-bold"
             >
               <option value="USD">Dólar (US$)</option>
@@ -160,7 +166,10 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
             <label className="block text-ink-300 font-semibold mb-1">Categoria</label>
             <select
               value={category}
-              onChange={e => setCategory(e.target.value as any)}
+              onChange={e => {
+                const next = CATEGORIES.find(c => c.id === e.target.value);
+                if (next) setCategory(next.id);
+              }}
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
             >
               {CATEGORIES.map(c => (
@@ -239,7 +248,10 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
           <label className="block text-ink-300 font-semibold mb-1">Status da Despesa</label>
           <select
             value={status}
-            onChange={e => setStatus(e.target.value as any)}
+            onChange={e => {
+              const next = EXPENSE_STATUS_OPTIONS.find(opt => opt === e.target.value);
+              if (next) setStatus(next);
+            }}
             className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
           >
             <option value="paid">Paga / Efetuada</option>

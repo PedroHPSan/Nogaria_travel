@@ -255,3 +255,48 @@ export async function chatWithTools(input: {
 
   return { text: 'Desculpe, não consegui concluir essa solicitação agora.', usage };
 }
+
+/**
+ * Extrai JSON estruturado de PDF via Anthropic Messages API (document block).
+ * Omite `temperature` (rejeitado com HTTP 400 pelo Claude Sonnet 5.5); retorna
+ * `{ json: null }` se o modelo não produzir JSON válido.
+ */
+export async function extractJsonFromDocument(input: {
+  apiKey: string;
+  model: string;
+  mimeType: string;
+  base64: string;
+  prompt: string;
+}): Promise<{ json: unknown; usage: Pick<GeminiUsage, 'tokensIn' | 'tokensOut'> }> {
+  const data = await callClaude(input.apiKey, {
+    model: input.model,
+    max_tokens: 4096,
+    messages: [
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'document',
+            source: { type: 'base64', media_type: input.mimeType, data: input.base64 },
+          },
+          { type: 'text', text: input.prompt },
+        ],
+      },
+    ],
+  });
+
+  const usage = {
+    tokensIn:
+      (data.usage?.input_tokens ?? 0) +
+      (data.usage?.cache_read_input_tokens ?? 0) +
+      (data.usage?.cache_creation_input_tokens ?? 0),
+    tokensOut: data.usage?.output_tokens ?? 0,
+  };
+  const rawText = extractText(data.content ?? []);
+  const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim();
+  try {
+    return { json: cleaned ? JSON.parse(cleaned) : null, usage };
+  } catch {
+    return { json: null, usage };
+  }
+}

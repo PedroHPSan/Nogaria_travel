@@ -32,8 +32,8 @@ export const HotelServicesModal: React.FC<HotelServicesModalProps> = ({
       const res = await searchHotelServices(dest, cat);
       setPlaces(res.places);
       setFromCache(res.fromCache);
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Erro ao carregar serviços próximos.');
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'Erro ao carregar serviços próximos.');
     } finally {
       setIsLoading(false);
     }
