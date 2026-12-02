@@ -146,10 +146,13 @@ export const DreTimeline: React.FC<DreTimelineProps> = ({
                 </Pie>
                 <Tooltip
                   contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', borderRadius: '12px', fontSize: '12px' }}
-                  formatter={(val: any) => [
-                    `${currency === 'BRL' ? 'R$' : 'US$'} ${Number(val).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`,
-                    'Realizado'
-                  ]}
+                  formatter={(val: number | string | readonly (number | string)[] | undefined) => {
+                    const num = Number(Array.isArray(val) ? val[0] : (val ?? 0));
+                    return [
+                      `${currency === 'BRL' ? 'R$' : 'US$'} ${num.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`,
+                      'Realizado'
+                    ];
+                  }}
                 />
                 <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '8px' }} />
               </PieChart>
