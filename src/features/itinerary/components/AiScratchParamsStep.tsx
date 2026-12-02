@@ -68,7 +68,7 @@ export const AiScratchParamsStep: React.FC<AiScratchParamsStepProps> = ({
         type="button"
         disabled={isSubmitting || disabled}
         onClick={onStart}
-        className="px-4 py-2 rounded-xl bg-brand-600 hover:bg-brand-500 disabled:opacity-40 text-white text-xs font-bold"
+        className="px-4 py-2 rounded-xl bg-info-600 hover:bg-info-500 disabled:opacity-40 text-white text-xs font-bold"
       >
         {isSubmitting ? 'Iniciando...' : 'Iniciar Planejamento'}
       </button>

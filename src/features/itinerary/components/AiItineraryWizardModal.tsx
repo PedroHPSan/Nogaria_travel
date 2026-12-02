@@ -44,7 +44,7 @@ export const AiItineraryWizardModal: React.FC<AiItineraryWizardModalProps> = ({ 
         )}
 
         {(planner.progressLabel || planner.isCheckingSession) && (
-          <div className="p-3 rounded-xl bg-brand-500/10 border border-brand-500/30 text-brand-300 text-xs flex items-center gap-2">
+          <div className="p-3 rounded-xl bg-info-500/10 border border-info-500/30 text-info-300 text-xs flex items-center gap-2">
             <Loader2 className="w-4 h-4 animate-spin" />
             <span>{planner.progressLabel ?? 'Verificando sessão ativa...'}</span>
           </div>
@@ -57,16 +57,16 @@ export const AiItineraryWizardModal: React.FC<AiItineraryWizardModalProps> = ({ 
                 type="button"
                 onClick={() => planner.setMode('scratch')}
                 className={`p-3 rounded-xl border text-left text-xs font-bold transition ${
-                  planner.mode === 'scratch' ? 'bg-brand-600/20 border-brand-500 text-white' : 'bg-ink-950 border-ink-800 text-ink-400'
+                  planner.mode === 'scratch' ? 'bg-info-600/20 border-info-500 text-white' : 'bg-ink-950 border-ink-800 text-ink-400'
                 }`}
               >
-                <Sparkles className="w-4 h-4 mb-1 text-brand-400" /> Criar por Parâmetros
+                <Sparkles className="w-4 h-4 mb-1 text-info-400" /> Criar por Parâmetros
               </button>
               <button
                 type="button"
                 onClick={() => planner.setMode('pdf_import')}
                 className={`p-3 rounded-xl border text-left text-xs font-bold transition ${
-                  planner.mode === 'pdf_import' ? 'bg-brand-600/20 border-brand-500 text-white' : 'bg-ink-950 border-ink-800 text-ink-400'
+                  planner.mode === 'pdf_import' ? 'bg-info-600/20 border-info-500 text-white' : 'bg-ink-950 border-ink-800 text-ink-400'
                 }`}
               >
                 <FileUp className="w-4 h-4 mb-1 text-sky-400" /> Importar PDF + Grilling

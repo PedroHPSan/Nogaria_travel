@@ -125,7 +125,7 @@ export const AiGrillingReviewStep: React.FC<AiGrillingReviewStepProps> = ({ find
           type="button"
           disabled={!allResolved || isSubmitting}
           onClick={handleConfirm}
-          className="px-4 py-2 rounded-xl bg-brand-600 hover:bg-brand-500 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5 transition"
+          className="px-4 py-2 rounded-xl bg-info-600 hover:bg-info-500 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5 transition"
         >
           <CheckCircle2 className="w-4 h-4" />
           {isSubmitting ? 'Aplicando decisões...' : 'Confirmar Respostas do Grilling'}

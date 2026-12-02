@@ -47,6 +47,23 @@ async function dispatchPlannerAction(action: string, ctx: PlannerContext, body: 
   }
 }
 
+function mapPlannerErrorToResponse(err: unknown): Response {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/HTTP\s*429/i.test(msg)) {
+    return jsonResponse({ error: 'Limite de quota da API do provedor de IA atingido. Aguarde alguns instantes ou verifique o faturamento da chave configurada.' }, 429);
+  }
+  if (/HTTP\s*(503|529)/i.test(msg)) {
+    return jsonResponse({ error: 'O provedor de IA está temporariamente com alta demanda. Tente novamente em instantes.' }, 503);
+  }
+  if (/timed\s*out|timeout|AbortError/i.test(msg)) {
+    return jsonResponse({ error: 'O provedor de IA demorou para responder (timeout). Tente novamente em instantes.' }, 504);
+  }
+  if (/HTTP\s*(401|403)/i.test(msg)) {
+    return jsonResponse({ error: 'Chave de API do provedor de IA inválida ou sem permissão no servidor.' }, 502);
+  }
+  return jsonResponse({ error: 'Erro interno inesperado ao processar o planejamento.' }, 500);
+}
+
 Deno.serve(async request => {
   if (request.method === 'OPTIONS') return new Response('ok', { headers: CORS });
   if (request.method !== 'POST') return jsonResponse({ error: 'Método não suportado.' }, 405);
@@ -91,6 +108,6 @@ Deno.serve(async request => {
     return await dispatchPlannerAction(body.action, { supabase, user, trip, keys, aiCtx }, body);
   } catch (err: unknown) {
     console.error('[itinerary-planner] Erro interno inesperado:', err);
-    return jsonResponse({ error: 'Erro interno inesperado ao processar o planejamento.' }, 500);
+    return mapPlannerErrorToResponse(err);
   }
 });

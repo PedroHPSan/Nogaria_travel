@@ -455,6 +455,22 @@ async function loadBlockContext(ctx: PlannerContext, blockDates: string[]) {
   return { minorsSummary, confirmedSummary };
 }
 
+async function runBlockGrounding(
+  ctx: PlannerContext,
+  query: string,
+): Promise<{ succeeded: boolean; text: string; sources: string[]; usage: { tokensIn: number; tokensOut: number } }> {
+  if (!ctx.keys.geminiApiKey) {
+    return { succeeded: false, text: '', sources: [], usage: { tokensIn: 0, tokensOut: 0 } };
+  }
+  try {
+    const res = await groundedSearch({ apiKey: ctx.keys.geminiApiKey, model: DEFAULT_GEMINI_MODEL, query });
+    return { succeeded: true, text: res.text, sources: res.sources, usage: res.usage };
+  } catch (err) {
+    console.warn('[itinerary-planner] Grounding opcional no generate_draft_block falhou (seguindo como estimado):', err);
+    return { succeeded: false, text: '', sources: [], usage: { tokensIn: 0, tokensOut: 0 } };
+  }
+}
+
 export async function handleGenerateDraftBlock(ctx: PlannerContext, body: Record<string, unknown>): Promise<Response> {
   const sessionId = typeof body.session_id === 'string' ? body.session_id : '';
   const blockDates = Array.isArray(body.block_dates)
@@ -465,20 +481,26 @@ export async function handleGenerateDraftBlock(ctx: PlannerContext, body: Record
   const { data: session } = await ctx.supabase
     .from('itinerary_planning_sessions').select('*').eq('id', sessionId).eq('trip_id', ctx.trip.id).maybeSingle();
   if (!session) return jsonResponse({ error: 'Sessão não encontrada.' }, 404);
-  if (!ctx.keys.geminiApiKey) return jsonResponse({ error: 'GEMINI_API_KEY necessária para pesquisa atualizada (web_search).' }, 500);
+  if (!ctx.keys.geminiApiKey && !ctx.keys.claudeApiKey) {
+    return jsonResponse({ error: 'Nenhuma chave de API de IA configurada no servidor.' }, 500);
+  }
 
   const params = parsePlanningParams(session.parameters) ?? { pace: 'balanced', interests: [], transport: 'mixed' };
+  const query = `${ctx.trip.destination_main} melhores atrações horários funcionamento ${params.interests.join(' ')} ${blockDates[0]}`;
   const [webRes, blockCtx] = await Promise.all([
-    groundedSearch({ apiKey: ctx.keys.geminiApiKey, model: DEFAULT_GEMINI_MODEL, query: `${ctx.trip.destination_main} melhores atrações horários funcionamento ${params.interests.join(' ')} ${blockDates[0]}` }),
+    runBlockGrounding(ctx, query),
     loadBlockContext(ctx, blockDates),
   ]);
   const savedOverride = (session.parameters as Record<string, unknown> | null)?.provider_override;
+  const webFactsSummary = webRes.succeeded
+    ? `${webRes.text}\nFontes: ${sanitizeUrlList(webRes.sources).join(', ')}`
+    : 'Pesquisa web indisponível no momento — marque todos os itens como provenance="estimated" e time_is_estimated=true.';
   const llmRes = await chatWithConfiguredProvider({
     config: applyProviderOverride(ctx.aiCtx.config, body.provider_override ?? body.provider_config ?? savedOverride),
     keys: ctx.keys,
     systemPrompt: buildBlockPlannerSystemPrompt({ destination: ctx.trip.destination_main, startDate: ctx.trip.start_date, endDate: ctx.trip.end_date, currency: ctx.trip.currency_base, minorsSummary: blockCtx.minorsSummary }),
     history: [],
-    userText: buildBlockUserPrompt({ blockDates, params, confirmedSummary: blockCtx.confirmedSummary, webFactsSummary: `${webRes.text}\nFontes: ${sanitizeUrlList(webRes.sources).join(', ')}` }),
+    userText: buildBlockUserPrompt({ blockDates, params, confirmedSummary: blockCtx.confirmedSummary, webFactsSummary }),
     tools: [],
     executeTool: async () => ({}),
   });
@@ -491,7 +513,7 @@ async function persistGeneratedBlock(
     session: Record<string, unknown>;
     sessionId: string;
     blockDates: string[];
-    webRes: { usage: { tokensIn: number; tokensOut: number } };
+    webRes: { succeeded: boolean; usage: { tokensIn: number; tokensOut: number } };
     llmRes: { text: string; usage: { tokensIn: number; tokensOut: number }; provider: string; model: string; costUsd: number };
   },
 ): Promise<Response> {
@@ -499,7 +521,11 @@ async function persistGeneratedBlock(
   let parsedBlock: unknown = null;
   try { parsedBlock = JSON.parse(cleaned); } catch { parsedBlock = null; }
   const rawItems = parsedBlock && typeof parsedBlock === 'object' ? (parsedBlock as { items?: unknown }).items : [];
-  const validatedBlockItems = parseDraftItems(rawItems);
+  const parsedItems = parseDraftItems(rawItems);
+  // Regra de Ouro #3: sem pesquisa web bem-sucedida, nenhum item pode ser rotulado como web_search.
+  const validatedBlockItems = input.webRes.succeeded
+    ? parsedItems
+    : parsedItems.map(item => ({ ...item, provenance: 'estimated' as const, time_is_estimated: true, source_urls: [] }));
   const existingDraft = (input.session.draft_items ?? []) as ItineraryDraftItem[];
   const mergedDraft = [...existingDraft.filter(d => !input.blockDates.includes(d.date)), ...validatedBlockItems];
   const completedBlocks = [...new Set([...((input.session.completed_blocks ?? []) as string[]), ...input.blockDates])];
