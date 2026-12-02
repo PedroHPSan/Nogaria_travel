@@ -10,12 +10,8 @@ interface AiGrillingReviewStepProps {
   ) => void;
 }
 
-export const AiGrillingReviewStep: React.FC<AiGrillingReviewStepProps> = ({
-  findings,
-  isSubmitting,
-  onSubmitDecisions,
-}) => {
-  const [decisions, setDecisions] = useState<Record<string, 'approved' | 'rejected' | 'custom'>>({});
+export const AiGrillingReviewStep: React.FC<AiGrillingReviewStepProps> = ({ findings, isSubmitting, onSubmitDecisions }) => {
+  const [decisions, setDecisions] = useState<Partial<Record<string, 'approved' | 'rejected' | 'custom'>>>({});
   const [notes, setNotes] = useState<Record<string, string>>({});
 
   const setDecision = (id: string, decision: 'approved' | 'rejected' | 'custom') => {
@@ -27,11 +23,14 @@ export const AiGrillingReviewStep: React.FC<AiGrillingReviewStepProps> = ({
   );
 
   const handleConfirm = () => {
-    const payload = findings.map(f => ({
-      finding_id: f.finding_id,
-      decision: decisions[f.finding_id] ?? (f.user_decision === 'pending' ? 'approved' : f.user_decision),
-      user_note: notes[f.finding_id]?.trim() || undefined,
-    }));
+    const payload = findings.map(f => {
+      const resolved = decisions[f.finding_id] ?? f.user_decision;
+      return {
+        finding_id: f.finding_id,
+        decision: resolved === 'pending' ? 'approved' : resolved,
+        user_note: notes[f.finding_id]?.trim() || undefined,
+      };
+    });
     onSubmitDecisions(payload);
   };
 
