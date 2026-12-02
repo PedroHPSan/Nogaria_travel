@@ -2,11 +2,14 @@
 // Identifica lacunas, conflitos com itens confirmados, elegibilidade de menores
 // e dias sem atividades, gerando GrillingFindings que exigem autorização explícita.
 
-import type {
-  GrillingFinding,
-  ItineraryDraftItem,
-  PdfExtractedItem,
-  PdfExtractedItinerary,
+import {
+  normalizeDraftCurrency,
+  sanitizeUrlList,
+  type GrillingDecision,
+  type GrillingFinding,
+  type ItineraryDraftItem,
+  type PdfExtractedItem,
+  type PdfExtractedItinerary,
 } from './itineraryPlannerSchemas.ts';
 
 export interface AuditTripInput {
@@ -233,4 +236,176 @@ export function auditPdfItinerary(input: {
 /** Verifica se ainda há achados pendentes que bloqueiam o commit final. */
 export function hasPendingCriticalFindings(findings: GrillingFinding[]): boolean {
   return findings.some(f => f.requires_authorization && f.user_decision === 'pending');
+}
+
+export interface GrillingDecisionInput {
+  finding_id: string;
+  decision: GrillingDecision;
+  user_note?: string;
+}
+
+export interface ApplyGrillingDecisionsInput {
+  findings: readonly GrillingFinding[];
+  draftItems: readonly ItineraryDraftItem[];
+  decisions: readonly GrillingDecisionInput[];
+  rawExtraction?: PdfExtractedItinerary | null;
+  trip: AuditTripInput;
+  participantIds?: readonly string[];
+  existingItemDates?: readonly string[];
+  completedBlocks?: readonly string[];
+}
+
+export interface ApplyGrillingDecisionsResult {
+  findings: GrillingFinding[];
+  draftItems: ItineraryDraftItem[];
+  pendingEmptyDates: string[];
+}
+
+const ISO_DATE_RE = /\b(\d{4}-\d{2}-\d{2})\b/;
+const BR_DATE_RE = /\b(\d{2})\/(\d{2})\/(\d{4})\b/;
+const HHMM_RE = /\b([01]?\d|2[0-3]):([0-5]\d)\b/g;
+
+function extractDateFromNote(note?: string): string | null {
+  if (!note) return null;
+  const isoMatch = ISO_DATE_RE.exec(note);
+  if (isoMatch) return isoMatch[1];
+  const brMatch = BR_DATE_RE.exec(note);
+  if (!brMatch) return null;
+  const [, dd, mm, yyyy] = brMatch;
+  const dt = new Date(Date.UTC(Number(yyyy), Number(mm) - 1, Number(dd)));
+  if (dt.getUTCFullYear() !== Number(yyyy) || dt.getUTCMonth() !== Number(mm) - 1 || dt.getUTCDate() !== Number(dd)) {
+    return null;
+  }
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function extractTimesFromNote(note?: string): { timeStart: string | null; timeEnd?: string } {
+  if (!note) return { timeStart: null };
+  const matches = [...note.matchAll(HHMM_RE)].map(m => `${m[1].padStart(2, '0')}:${m[2]}`);
+  return { timeStart: matches[0] ?? null, timeEnd: matches[1] };
+}
+
+function upsertDraftItem(drafts: ItineraryDraftItem[], item: ItineraryDraftItem): void {
+  const idx = drafts.findIndex(d => d.draft_id === item.draft_id);
+  if (idx >= 0) drafts[idx] = item;
+  else drafts.push(item);
+}
+
+function applyPatchToDraft(existing: ItineraryDraftItem, patch: Partial<ItineraryDraftItem>): ItineraryDraftItem {
+  const merged = { ...existing, ...patch, draft_id: existing.draft_id };
+  const { currency, notes } = normalizeDraftCurrency(merged.currency, merged.notes);
+  return {
+    ...merged,
+    currency,
+    notes,
+    status: patch.status === 'optional' ? 'optional' : existing.status === 'optional' && !patch.status ? 'optional' : 'planned',
+    source_urls: patch.source_urls ? sanitizeUrlList(patch.source_urls, 5) : existing.source_urls,
+  };
+}
+
+function buildPromotedMissingItem(
+  finding: GrillingFinding,
+  note: string | undefined,
+  existing: ItineraryDraftItem | undefined,
+  rawItem: PdfExtractedItem | undefined,
+  trip: AuditTripInput,
+  participantIds: readonly string[],
+): ItineraryDraftItem | null {
+  const noteDate = extractDateFromNote(note);
+  const { timeStart: noteStart, timeEnd: noteEnd } = extractTimesFromNote(note);
+  const patch = finding.proposed_patch;
+  const date = noteDate ?? existing?.date ?? patch?.date ?? rawItem?.date ?? null;
+  const timeStart = noteStart ?? existing?.time_start ?? patch?.time_start ?? rawItem?.time_start ?? null;
+  if (!date || !timeStart) return null;
+
+  const { currency, notes } = normalizeDraftCurrency(
+    patch?.currency ?? existing?.currency,
+    patch?.notes ?? existing?.notes ?? rawItem?.notes ?? undefined,
+  );
+  return {
+    draft_id: existing?.draft_id ?? rawItem?.ref_id ?? finding.affected_item_ref ?? finding.finding_id,
+    date,
+    time_start: timeStart.slice(0, 5),
+    time_end: noteEnd ?? existing?.time_end ?? patch?.time_end ?? rawItem?.time_end ?? undefined,
+    city: existing?.city ?? patch?.city ?? rawItem?.city ?? trip.destination_main,
+    title: existing?.title ?? patch?.title ?? rawItem?.title ?? 'Atividade',
+    category: existing?.category ?? patch?.category ?? rawItem?.category ?? 'tour',
+    location: existing?.location ?? patch?.location ?? rawItem?.location ?? undefined,
+    participant_ids: existing?.participant_ids ?? [...participantIds],
+    estimated_cost: patch?.estimated_cost ?? existing?.estimated_cost,
+    currency,
+    status: patch?.status === 'optional' ? 'optional' : (existing?.status ?? 'planned'),
+    min_height_cm: existing?.min_height_cm ?? patch?.min_height_cm ?? rawItem?.min_height_cm ?? undefined,
+    child_friendly: existing?.child_friendly ?? patch?.child_friendly ?? true,
+    notes,
+    time_is_estimated: false,
+    provenance: noteDate || noteStart ? 'user_input' : (existing?.provenance ?? 'pdf'),
+    source_urls: existing?.source_urls ?? [],
+  };
+}
+
+function resolveSingleFinding(
+  finding: GrillingFinding,
+  match: GrillingDecisionInput | undefined,
+  drafts: ItineraryDraftItem[],
+  rawByRef: Map<string, PdfExtractedItem>,
+  trip: AuditTripInput,
+  participantIds: readonly string[],
+): GrillingFinding {
+  if (!match) return finding;
+  const dec = match.decision;
+  const note = match.user_note ?? finding.user_note;
+  const ref = finding.affected_item_ref;
+
+  if (finding.kind === 'missing_data' && (dec === 'approved' || dec === 'custom') && ref) {
+    const existing = drafts.find(d => d.draft_id === ref);
+    const promoted = buildPromotedMissingItem(finding, note, existing, rawByRef.get(ref), trip, participantIds);
+    if (promoted) {
+      upsertDraftItem(drafts, promoted);
+      return { ...finding, user_decision: dec, user_note: note };
+    }
+    if (finding.severity === 'critical') return { ...finding, user_decision: 'pending', user_note: note };
+  }
+
+  if (finding.proposed_action === 'remove' && dec === 'approved' && ref) {
+    const filtered = drafts.filter(d => d.draft_id !== ref);
+    drafts.splice(0, drafts.length, ...filtered);
+  } else if (finding.proposed_action === 'modify' && dec === 'approved' && ref && finding.proposed_patch) {
+    const existing = drafts.find(d => d.draft_id === ref);
+    if (existing) upsertDraftItem(drafts, applyPatchToDraft(existing, finding.proposed_patch));
+  } else if (finding.proposed_action === 'modify' && dec === 'custom' && ref) {
+    const existing = drafts.find(d => d.draft_id === ref);
+    const noteDate = extractDateFromNote(note);
+    const { timeStart, timeEnd } = extractTimesFromNote(note);
+    if (existing && (noteDate || timeStart)) {
+      upsertDraftItem(drafts, applyPatchToDraft(existing, { ...(noteDate ? { date: noteDate } : {}), ...(timeStart ? { time_start: timeStart } : {}), ...(timeEnd ? { time_end: timeEnd } : {}) }));
+    }
+  }
+
+  return { ...finding, user_decision: dec, user_note: note };
+}
+
+/** Aplica decisões do Grilling sobre achados e rascunho de forma pura e determinística. */
+export function applyGrillingDecisions(input: ApplyGrillingDecisionsInput): ApplyGrillingDecisionsResult {
+  const nextDrafts = input.draftItems.map(d => ({ ...d }));
+  const decisionMap = new Map(input.decisions.map(d => [d.finding_id, d]));
+  const rawByRef = new Map((input.rawExtraction?.items ?? []).map(i => [i.ref_id, i]));
+  const participantIds = input.participantIds ?? [];
+
+  const nextFindings = input.findings.map(f =>
+    resolveSingleFinding(f, decisionMap.get(f.finding_id), nextDrafts, rawByRef, input.trip, participantIds),
+  );
+
+  const emptyGap = nextFindings.find(f => f.finding_id === 'empty-days-gap');
+  const covered = new Set([
+    ...(input.existingItemDates ?? []),
+    ...nextDrafts.map(d => d.date),
+    ...(input.completedBlocks ?? []),
+  ]);
+  const pendingEmptyDates =
+    emptyGap?.user_decision === 'approved'
+      ? enumerateTripDates(input.trip.start_date, input.trip.end_date).filter(d => !covered.has(d))
+      : [];
+
+  return { findings: nextFindings, draftItems: nextDrafts, pendingEmptyDates };
 }

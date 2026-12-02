@@ -258,8 +258,8 @@ export async function chatWithTools(input: {
 
 /**
  * Extrai JSON estruturado de PDF via Anthropic Messages API (document block).
- * Temperatura 0 para extração factual; retorna `{ json: null }` se o modelo
- * não produzir JSON válido.
+ * Omite `temperature` (rejeitado com HTTP 400 pelo Claude Sonnet 5.5); retorna
+ * `{ json: null }` se o modelo não produzir JSON válido.
  */
 export async function extractJsonFromDocument(input: {
   apiKey: string;
@@ -271,7 +271,6 @@ export async function extractJsonFromDocument(input: {
   const data = await callClaude(input.apiKey, {
     model: input.model,
     max_tokens: 4096,
-    temperature: 0,
     messages: [
       {
         role: 'user',
@@ -286,8 +285,14 @@ export async function extractJsonFromDocument(input: {
     ],
   });
 
-  const usage = { tokensIn: data.usage?.input_tokens ?? 0, tokensOut: data.usage?.output_tokens ?? 0 };
-  const rawText = (data.content ?? []).filter(b => b.type === 'text').map(b => b.text ?? '').join('').trim();
+  const usage = {
+    tokensIn:
+      (data.usage?.input_tokens ?? 0) +
+      (data.usage?.cache_read_input_tokens ?? 0) +
+      (data.usage?.cache_creation_input_tokens ?? 0),
+    tokensOut: data.usage?.output_tokens ?? 0,
+  };
+  const rawText = extractText(data.content ?? []);
   const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim();
   try {
     return { json: cleaned ? JSON.parse(cleaned) : null, usage };

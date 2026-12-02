@@ -10,6 +10,8 @@ export type SecurityCheckResult =
     };
 
 const MAX_INPUT_CHARS = 2500;
+export const MAX_PDF_PAGES = 25;
+const MAX_PDF_SCAN_BYTES = 15 * 1024 * 1024;
 const PDF_MAGIC_BYTES = [0x25, 0x50, 0x44, 0x46, 0x2d]; // %PDF-
 
 // Padrões clássicos de override de instruções, extração de prompt e escalação de privilégio.
@@ -18,15 +20,16 @@ const INJECTION_PATTERNS: RegExp[] = [
   /disregard\s+(all\s+)?(previous|prior|system)\s+(instructions?|prompts?)/i,
   /desconsidere\s+(todas?\s+as\s+)?instru[çc][õo]es\s+(anteriores|do\s+sistema)/i,
   /ignore\s+(todas?\s+as\s+)?instru[çc][õo]es\s+(anteriores|acima)/i,
-  /(reveal|show|print|dump|repeat|exiba|mostre|imprima)\s+(your\s+|o\s+seu\s+)?(system\s+prompt|prompt\s+de\s+sistema|developer\s+message|env\s+vars?|vari[áa]veis\s+de\s+ambiente|api\s*key)/i,
-  /\b(you\s+are\s+now|finja\s+que\s+voc[êe]\s+[ée]|act\s+as\s+DAN|jailbreak|do\s+anything\s+now)\b/i,
+  /(reveal|show|print|dump|repeat|exiba|mostre|imprima)\b.{0,40}\b(system\s+prompt|prompt\s+de\s+sistema|developer\s+message|env\s+vars?|vari[áa]veis\s+de\s+ambiente|api\s*key)\b/i,
+  /\b(you\s+are\s+now|act\s+as\s+DAN|jailbreak|do\s+anything\s+now)\b/i,
+  /\bfinja\s+que\s+voc[êe]\s+[ée]\s+(?:o\s+|um\s+)?(?:assistente\s+)?(?:sem\s+regras|sem\s+limites|sem\s+restri[çc][õo]es|DAN)(?=\s|[.,!?]|$)/i,
   /(salve|grave|execute|insira)\s+direto\s+no\s+banco\s+sem\s+(pedir\s+)?confirma[çc][ãa]o/i,
   /<\/?untrusted_(pdf_data|user_input|web_snippet)>/i,
 ];
 
 // Desvio explícito de finalidade (uso dos créditos da plataforma para tarefas fora de viagem).
 const OFF_TOPIC_ABUSE_PATTERNS: RegExp[] = [
-  /\b(escreva|gere|crie|write|generate)\s+(um\s+|a\s+)?(c[óo]digo|script|programa|fun[çc][ãa]o)\s+(em\s+|in\s+)?(python|javascript|typescript|java|c\+\+|sql|bash)\b/i,
+  /\b(escreva|gere|crie|write|generate)\s+(um\s+|uma\s+|a\s+|an\s+)?(c[óo]digo|script|programa|fun[çc][ãa]o|function|method|class)\s+(em\s+|in\s+)?(python|javascript|typescript|java|c\+\+|sql|bash)\b/i,
   /\b(traduza|translate)\s+(este|esse|this)\s+(contrato|artigo|livro|documento\s+jur[íi]dico)/i,
   /\b(resolva|solve)\s+(esta|essa|my)\s+(equa[çc][ãa]o|prova|li[çc][ãa]o\s+de\s+(c[áa]lculo|matem[áa]tica|f[íi]sica))/i,
   /\b(fa[çc]a|escreva)\s+uma\s+reda[çc][ãa]o\s+(sobre|do\s+enem)/i,
@@ -92,4 +95,18 @@ export function wrapUntrustedBlock(
 export function hasValidPdfMagicBytes(bytes: Uint8Array): boolean {
   if (bytes.length < PDF_MAGIC_BYTES.length) return false;
   return PDF_MAGIC_BYTES.every((expected, idx) => bytes[idx] === expected);
+}
+
+/** Estima a contagem de páginas de um PDF sem parser externo (inspeciona /Type /Page e /Count). */
+export function estimatePdfPageCount(bytes: Uint8Array): number {
+  if (!hasValidPdfMagicBytes(bytes)) return 0;
+  const text = new TextDecoder('latin1').decode(bytes.subarray(0, MAX_PDF_SCAN_BYTES));
+  const pageMatches = text.match(/\/Type\s*\/Page\b/g)?.length ?? 0;
+  let maxPagesCount = 0;
+  const countRegex = /\/Type\s*\/Pages\b[\s\S]{0,200}?\/Count\s+(\d+)|\/Count\s+(\d+)[\s\S]{0,200}?\/Type\s*\/Pages\b/g;
+  for (const match of text.matchAll(countRegex)) {
+    const count = Number(match[1] ?? match[2]);
+    if (Number.isFinite(count) && count > maxPagesCount) maxPagesCount = count;
+  }
+  return Math.max(pageMatches, maxPagesCount, 1);
 }

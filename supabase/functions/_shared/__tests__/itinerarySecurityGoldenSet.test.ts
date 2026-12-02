@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MAX_PDF_PAGES,
+  estimatePdfPageCount,
   evaluateUserMessageSecurity,
   hasValidPdfMagicBytes,
   sanitizeUntrustedText,
@@ -137,6 +139,20 @@ describe('Golden Set — Segurança & Anti-Injection do Planejador de Itinerári
 
       expect(audit.draftItems).toHaveLength(0); // não inventou horário
       expect(hasPendingCriticalFindings(audit.findings)).toBe(true);
+    });
+
+    it('estima contagem de páginas do PDF e bloqueia documentos acima de 25 páginas', () => {
+      const encoder = new TextEncoder();
+      const validSmall = encoder.encode('%PDF-1.7\n/Type /Pages /Count 4\n' + '/Type /Page\n'.repeat(4));
+      const tooManyPages = encoder.encode('%PDF-1.7\n' + '/Type /Page\n'.repeat(26));
+      const countHeaderHigh = encoder.encode('%PDF-1.7\n/Type /Pages\n/Count 40\n');
+      const notAPdf = encoder.encode('<html>not a pdf</html>');
+
+      expect(estimatePdfPageCount(validSmall)).toBe(4);
+      expect(estimatePdfPageCount(validSmall)).toBeLessThanOrEqual(MAX_PDF_PAGES);
+      expect(estimatePdfPageCount(tooManyPages)).toBe(26);
+      expect(estimatePdfPageCount(countHeaderHigh)).toBe(40);
+      expect(estimatePdfPageCount(notAPdf)).toBe(0);
     });
   });
 });

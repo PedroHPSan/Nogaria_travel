@@ -19,6 +19,7 @@ export type SupportedProvider = 'gemini' | 'anthropic';
 const PRICING: Record<string, { input: number; output: number }> = {
   // Preço introdutório do gemini-3.8-flash até 2026-12-31; depois 1,50/7,50 — revisar.
   [gemini.DEFAULT_GEMINI_MODEL]: { input: 0.75, output: 3.75 },
+  'gemini-2.5-flash': { input: 0.075, output: 0.30 },
   // claude-sonnet-5-5: 2/10 por milhão; cache read sai a 0,10, mas aqui é
   // somado como entrada cheia — estimativa conservadora (superestima).
   [claude.DEFAULT_CLAUDE_MODEL]: { input: 2.0, output: 10.0 },
@@ -147,37 +148,133 @@ export type BudgetCheckResult =
   | { allowed: true; remainingBudgetUsd: number | null; remainingDailyTokens: number | null }
   | { allowed: false; reason: 'daily_token_limit' | 'monthly_budget_usd'; message: string };
 
+export type GuardrailDenialReason = 'rpm_limit' | 'rpd_limit' | 'daily_token_limit' | 'monthly_budget_usd';
+
+export type GuardrailCheckResult =
+  | { allowed: true; remainingBudgetUsd: number | null; remainingDailyTokens: number | null }
+  | { allowed: false; reason: GuardrailDenialReason; message: string };
+
+export interface AiUsageLogSummaryRow {
+  tokens_input: number | null;
+  tokens_output: number | null;
+  estimated_cost_usd: number | null;
+  timestamp: string;
+}
+
+function parsePositiveLimit(value: number | string | null | undefined): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const parsed = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+/** Agrega consumo de linhas de `ai_usage_logs` do mês corrente para os guardrails. */
+export function summarizeAiUsageRows(
+  rows: readonly AiUsageLogSummaryRow[],
+  now: Date = new Date(),
+): { tokensUsedToday: number; costUsdThisMonth: number; requestsToday: number; requestsLastMinute: number } {
+  const dayStartMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const oneMinuteAgoMs = now.getTime() - 60_000;
+  let tokensUsedToday = 0;
+  let costUsdThisMonth = 0;
+  let requestsToday = 0;
+  let requestsLastMinute = 0;
+
+  for (const row of rows) {
+    costUsdThisMonth += Number(row.estimated_cost_usd ?? 0);
+    const tsMs = Date.parse(row.timestamp);
+    if (!Number.isFinite(tsMs)) continue;
+    if (tsMs >= dayStartMs) {
+      requestsToday++;
+      tokensUsedToday += Number(row.tokens_input ?? 0) + Number(row.tokens_output ?? 0);
+    }
+    if (tsMs >= oneMinuteAgoMs) {
+      requestsLastMinute++;
+    }
+  }
+
+  return { tokensUsedToday, costUsdThisMonth, requestsToday, requestsLastMinute };
+}
+
 /** Checagem pura de créditos/orçamento antes de invocar Gemini ou Claude. */
 export function evaluateTenantAiBudget(input: {
-  dailyTokenLimit: number | null | undefined;
-  monthlyBudgetUsd: number | null | undefined;
+  dailyTokenLimit: number | string | null | undefined;
+  monthlyBudgetUsd: number | string | null | undefined;
   tokensUsedToday: number;
   costUsdThisMonth: number;
 }): BudgetCheckResult {
-  if (typeof input.dailyTokenLimit === 'number' && input.dailyTokenLimit > 0 && input.tokensUsedToday >= input.dailyTokenLimit) {
+  const dailyLimit = parsePositiveLimit(input.dailyTokenLimit);
+  const monthlyBudget = parsePositiveLimit(input.monthlyBudgetUsd);
+
+  if (dailyLimit !== null && input.tokensUsedToday >= dailyLimit) {
     return {
       allowed: false,
       reason: 'daily_token_limit',
-      message: `Limite diário de tokens (${input.dailyTokenLimit.toLocaleString('pt-BR')}) atingido. Tente novamente amanhã ou ajuste o limite nas configurações de IA.`,
+      message: `Limite diário de tokens (${dailyLimit.toLocaleString('pt-BR')}) atingido. Tente novamente amanhã ou ajuste o limite nas configurações de IA.`,
     };
   }
-  if (typeof input.monthlyBudgetUsd === 'number' && input.monthlyBudgetUsd > 0 && input.costUsdThisMonth >= input.monthlyBudgetUsd) {
+  if (monthlyBudget !== null && input.costUsdThisMonth >= monthlyBudget) {
     return {
       allowed: false,
       reason: 'monthly_budget_usd',
-      message: `Orçamento mensal de IA (US$ ${input.monthlyBudgetUsd.toFixed(2)}) atingido.`,
+      message: `Orçamento mensal de IA (US$ ${monthlyBudget.toFixed(2)}) atingido.`,
     };
   }
 
   return {
     allowed: true,
-    remainingBudgetUsd:
-      typeof input.monthlyBudgetUsd === 'number' && input.monthlyBudgetUsd > 0
-        ? Math.max(0, Number((input.monthlyBudgetUsd - input.costUsdThisMonth).toFixed(4)))
-        : null,
-    remainingDailyTokens:
-      typeof input.dailyTokenLimit === 'number' && input.dailyTokenLimit > 0
-        ? Math.max(0, input.dailyTokenLimit - input.tokensUsedToday)
-        : null,
+    remainingBudgetUsd: monthlyBudget !== null ? Math.max(0, Number((monthlyBudget - input.costUsdThisMonth).toFixed(4))) : null,
+    remainingDailyTokens: dailyLimit !== null ? Math.max(0, dailyLimit - input.tokensUsedToday) : null,
   };
+}
+
+/** Checagem unificada de RPM, RPD, tokens diários e orçamento mensal. */
+export function evaluateTenantAiGuardrails(input: {
+  dailyTokenLimit: number | string | null | undefined;
+  monthlyBudgetUsd: number | string | null | undefined;
+  tokensUsedToday: number;
+  costUsdThisMonth: number;
+  requestsLastMinute?: number;
+  requestsToday?: number;
+  rpmLimit?: number | null | undefined;
+  rpdLimit?: number | null | undefined;
+}): GuardrailCheckResult {
+  const rpm = parsePositiveLimit(input.rpmLimit);
+  if (rpm !== null && (input.requestsLastMinute ?? 0) >= rpm) {
+    return {
+      allowed: false,
+      reason: 'rpm_limit',
+      message: `Limite de requisições por minuto (${rpm}/min) atingido. Aguarde alguns segundos e tente novamente.`,
+    };
+  }
+  const rpd = parsePositiveLimit(input.rpdLimit);
+  if (rpd !== null && (input.requestsToday ?? 0) >= rpd) {
+    return {
+      allowed: false,
+      reason: 'rpd_limit',
+      message: `Limite diário de requisições de IA (${rpd}/dia) atingido. Tente novamente amanhã.`,
+    };
+  }
+  return evaluateTenantAiBudget(input);
+}
+
+/** Calcula idade em anos completos na data de referência (`YYYY-MM-DD`). */
+export function deriveAgeYears(birthDate: string, refDateIso: string): number | null {
+  const parseIso = (raw: string) => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw.trim());
+    if (!match) return null;
+    const y = Number(match[1]);
+    const m = Number(match[2]);
+    const d = Number(match[3]);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;
+    return { y, m, d };
+  };
+
+  const b = parseIso(birthDate);
+  const r = parseIso(refDateIso);
+  if (!b || !r) return null;
+
+  let age = r.y - b.y;
+  if (r.m < b.m || (r.m === b.m && r.d < b.d)) age -= 1;
+  return age >= 0 && age <= 130 ? age : null;
 }

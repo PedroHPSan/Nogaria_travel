@@ -5,7 +5,11 @@
 // tenant/trip vem inteiramente de is_tenant_member/is_trip_member.
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 import { resolveGeminiModel, type ChatMessage } from '../_shared/gemini.ts';
-import { chatWithConfiguredProvider } from '../_shared/aiProvider.ts';
+import {
+  chatWithConfiguredProvider,
+  evaluateTenantAiBudget,
+  summarizeAiUsageRows,
+} from '../_shared/aiProvider.ts';
 import { createToolExecutor, TOOL_DECLARATIONS } from '../_shared/tripTools.ts';
 import { localDateIso, type ParticipantRow } from '../_shared/tripContext.ts';
 
@@ -128,7 +132,10 @@ Deno.serve(async request => {
       .maybeSingle();
     if (!trip) return json({ error: 'Viagem não encontrada ou sem acesso.' }, 404);
 
-    const [participantsRes, whatsappConfigRes, aiConfigRes] = await Promise.all([
+    const now = new Date();
+    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
+
+    const [participantsRes, whatsappConfigRes, aiConfigRes, usageLogsRes] = await Promise.all([
       supabase
         .from('participants')
         .select('id, full_name, nickname, is_minor, height_cm, whatsapp_phone')
@@ -136,17 +143,35 @@ Deno.serve(async request => {
       supabase.from('whatsapp_configs').select('timezone').eq('tenant_id', trip.tenant_id).maybeSingle(),
       supabase
         .from('ai_provider_configs')
-        .select('provider, model_name, temperature')
+        .select('provider, model_name, temperature, daily_token_limit, monthly_budget_usd')
         .eq('tenant_id', trip.tenant_id)
         .eq('is_active', true)
         .order('is_default', { ascending: false })
         .limit(1)
         .maybeSingle(),
+      supabase
+        .from('ai_usage_logs')
+        .select('tokens_input, tokens_output, estimated_cost_usd, timestamp')
+        .eq('tenant_id', trip.tenant_id)
+        .gte('timestamp', monthStart),
     ]);
+
+    if (usageLogsRes.error) {
+      console.warn(`[copilot-chat] Falha ao consultar ai_usage_logs: ${usageLogsRes.error.message}`);
+    }
+    const usageSummary = summarizeAiUsageRows(usageLogsRes.data ?? [], now);
+    const budget = evaluateTenantAiBudget({
+      dailyTokenLimit: aiConfigRes.data?.daily_token_limit,
+      monthlyBudgetUsd: aiConfigRes.data?.monthly_budget_usd,
+      tokensUsedToday: usageSummary.tokensUsedToday,
+      costUsdThisMonth: usageSummary.costUsdThisMonth,
+    });
+    if (!budget.allowed) {
+      return json({ error: budget.message, code: budget.reason }, 429);
+    }
 
     const participants = (participantsRes.data ?? []) as ParticipantRow[];
     const timeZone = whatsappConfigRes.data?.timezone ?? 'America/Sao_Paulo';
-    const now = new Date();
 
     const geminiApiKey = Deno.env.get('GEMINI_API_KEY') ?? null;
     const claudeApiKey = Deno.env.get('ANTHROPIC_API_KEY') ?? null;

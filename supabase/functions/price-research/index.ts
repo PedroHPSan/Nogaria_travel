@@ -1,4 +1,5 @@
 import { createClient } from 'jsr:@supabase/supabase-js@2';
+import { estimateCostUsd } from '../_shared/aiProvider.ts';
 import { searchPrices } from './gemini.ts';
 import {
   ALLOWED_MARKETS,
@@ -224,8 +225,7 @@ Deno.serve(async (request) => {
     const result = await searchPrices(body, apiKey, modelName, modelTemperature);
     const elapsed = Date.now() - started;
 
-    // Gemini Flash: US$ 0,075 por 1M de entrada, US$ 0,30 por 1M de saída.
-    const cost = (result.tokensIn / 1_000_000) * 0.075 + (result.tokensOut / 1_000_000) * 0.3;
+    const cost = estimateCostUsd(modelName, { tokensIn: result.tokensIn, tokensOut: result.tokensOut });
 
     let usageInsertError: { message: string } | null = null;
     if (tenantId) {
@@ -251,7 +251,7 @@ Deno.serve(async (request) => {
       // waste the spend without fixing the accounting gap — but we log the failure server-side
       // and tell the caller usage accounting is degraded via `usage.logged`.
       console.error(
-        `[price-research] Falha ao registrar uso em ai_usage_logs (tenant ${trip.tenant_id}): ${usageInsertError.message}`,
+        `[price-research] Falha ao registrar uso em ai_usage_logs (tenant ${tenantId}): ${usageInsertError.message}`,
       );
     }
 
