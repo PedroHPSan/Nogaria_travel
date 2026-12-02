@@ -93,7 +93,7 @@ export interface ItineraryDraftItem {
   location?: string;
   participant_ids: string[];
   estimated_cost?: number;
-  currency?: string;
+  currency?: 'USD' | 'BRL' | null;
   status: 'planned' | 'optional';
   min_height_cm?: number;
   min_age_years?: number;
@@ -203,6 +203,83 @@ function normalizeCategory(raw: unknown): ItineraryCategory {
 }
 
 /**
+ * Normaliza moeda para o CHECK do banco (`'USD' | 'BRL' | null`).
+ * Moedas estrangeiras (ex: EUR, GBP) viram `null` e são preservadas em `notes`.
+ */
+export function normalizeDraftCurrency(
+  rawCurrency: unknown,
+  rawNotes?: string,
+): { currency: 'USD' | 'BRL' | null; notes: string | undefined } {
+  const cleaned = str(rawCurrency, 12)?.toUpperCase() ?? null;
+  if (!cleaned) return { currency: null, notes: rawNotes };
+  if (cleaned === 'USD' || cleaned === 'BRL') return { currency: cleaned, notes: rawNotes };
+
+  const marker = `Moeda original: ${cleaned}`;
+  if (!rawNotes) return { currency: null, notes: marker };
+  if (rawNotes.includes(marker)) return { currency: null, notes: rawNotes };
+  const sep = ' | ';
+  const maxBase = Math.max(0, 600 - sep.length - marker.length);
+  return { currency: null, notes: `${rawNotes.slice(0, maxBase)}${sep}${marker}` };
+}
+
+export interface ProviderOverrideInput {
+  provider?: 'gemini' | 'anthropic';
+  model_name?: string;
+}
+
+/** Valida `provider_override` opcional enviado pelo cliente. */
+export function parseProviderOverride(raw: unknown): ProviderOverrideInput | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const v = raw as Record<string, unknown>;
+  const provider = v.provider === 'gemini' || v.provider === 'anthropic' ? v.provider : undefined;
+  const modelName = str(v.model_name, 120) ?? undefined;
+  if (!provider && !modelName) return null;
+  return { provider, model_name: modelName };
+}
+
+function parseSinglePdfItem(entry: unknown, index: number): PdfExtractedItem | null {
+  if (!entry || typeof entry !== 'object') return null;
+  const item = entry as Record<string, unknown>;
+  const title = str(item.title, 200);
+  if (!title) return null;
+
+  const rawDate = str(item.date, 10);
+  const date = rawDate && DATE_RE.test(rawDate) ? rawDate : null;
+  const rawStart = str(item.time_start, 8);
+  const timeStart = rawStart && TIME_RE.test(rawStart) ? rawStart.slice(0, 5) : null;
+  const rawEnd = str(item.time_end, 8);
+  const timeEnd = rawEnd && TIME_RE.test(rawEnd) ? rawEnd.slice(0, 5) : null;
+
+  const city = str(item.city, 120);
+  const missing = new Set<string>(strList(item.missing_fields, 10, 40));
+  if (!date) missing.add('date');
+  if (!timeStart) missing.add('time_start');
+  if (!city) missing.add('city');
+
+  const confidence =
+    item.confidence === 'high' || item.confidence === 'medium' || item.confidence === 'low' ? item.confidence : 'medium';
+  const minHeight =
+    typeof item.min_height_cm === 'number' && item.min_height_cm >= 40 && item.min_height_cm <= 220
+      ? Math.round(item.min_height_cm)
+      : null;
+
+  return {
+    ref_id: str(item.ref_id, 60) ?? `pdf-item-${index + 1}`,
+    date,
+    time_start: timeStart,
+    time_end: timeEnd,
+    city,
+    title,
+    category: normalizeCategory(item.category),
+    location: str(item.location, 250),
+    notes: str(item.notes, 500),
+    min_height_cm: minHeight,
+    confidence,
+    missing_fields: [...missing],
+  };
+}
+
+/**
  * Parser estrito de extração de PDF. Preserva `null` em campos não informados
  * e registra em `missing_fields` — nunca preenche lacunas com suposição.
  */
@@ -213,57 +290,13 @@ export function parsePdfExtractedItinerary(raw: unknown): PdfExtractedItinerary 
 
   const items: PdfExtractedItem[] = [];
   for (let i = 0; i < Math.min(v.items.length, 200); i++) {
-    const entry = v.items[i];
-    if (!entry || typeof entry !== 'object') continue;
-    const item = entry as Record<string, unknown>;
-    const title = str(item.title, 200);
-    if (!title) continue;
-
-    const rawDate = str(item.date, 10);
-    const date = rawDate && DATE_RE.test(rawDate) ? rawDate : null;
-
-    const rawStart = str(item.time_start, 8);
-    const timeStart = rawStart && TIME_RE.test(rawStart) ? rawStart.slice(0, 5) : null;
-
-    const rawEnd = str(item.time_end, 8);
-    const timeEnd = rawEnd && TIME_RE.test(rawEnd) ? rawEnd.slice(0, 5) : null;
-
-    const city = str(item.city, 120);
-    const missing = new Set<string>(strList(item.missing_fields, 10, 40));
-    if (!date) missing.add('date');
-    if (!timeStart) missing.add('time_start');
-    if (!city) missing.add('city');
-
-    const confidence =
-      item.confidence === 'high' || item.confidence === 'medium' || item.confidence === 'low'
-        ? item.confidence
-        : 'medium';
-
-    const minHeight =
-      typeof item.min_height_cm === 'number' && item.min_height_cm >= 40 && item.min_height_cm <= 220
-        ? Math.round(item.min_height_cm)
-        : null;
-
-    items.push({
-      ref_id: str(item.ref_id, 60) ?? `pdf-item-${i + 1}`,
-      date,
-      time_start: timeStart,
-      time_end: timeEnd,
-      city,
-      title,
-      category: normalizeCategory(item.category),
-      location: str(item.location, 250),
-      notes: str(item.notes, 500),
-      min_height_cm: minHeight,
-      confidence,
-      missing_fields: [...missing],
-    });
+    const parsed = parseSinglePdfItem(v.items[i], i);
+    if (parsed) items.push(parsed);
   }
 
   const range = (v.detected_date_range && typeof v.detected_date_range === 'object'
     ? v.detected_date_range
     : {}) as Record<string, unknown>;
-
   const rangeStart = str(range.start, 10);
   const rangeEnd = str(range.end, 10);
 
@@ -278,64 +311,56 @@ export function parsePdfExtractedItinerary(raw: unknown): PdfExtractedItinerary 
   };
 }
 
+function parseSingleDraftItem(entry: unknown, index: number): ItineraryDraftItem | null {
+  if (!entry || typeof entry !== 'object') return null;
+  const item = entry as Record<string, unknown>;
+
+  const date = str(item.date, 10);
+  const timeStart = str(item.time_start, 8);
+  const title = str(item.title, 200);
+  const city = str(item.city, 120);
+  if (!date || !DATE_RE.test(date) || !timeStart || !TIME_RE.test(timeStart) || !title || !city) return null;
+
+  const rawEnd = str(item.time_end, 8);
+  const timeEnd = rawEnd && TIME_RE.test(rawEnd) ? rawEnd.slice(0, 5) : undefined;
+  const provenance: ItemProvenance =
+    item.provenance === 'pdf' || item.provenance === 'web_search' || item.provenance === 'user_input' || item.provenance === 'estimated'
+      ? item.provenance
+      : 'estimated';
+
+  const { currency, notes } = normalizeDraftCurrency(item.currency, str(item.notes, 600) ?? undefined);
+
+  return {
+    draft_id: str(item.draft_id, 64) ?? `draft-${index + 1}`,
+    date,
+    time_start: timeStart.slice(0, 5),
+    time_end: timeEnd,
+    city,
+    title,
+    category: normalizeCategory(item.category),
+    description: str(item.description, 500) ?? undefined,
+    location: str(item.location, 250) ?? undefined,
+    participant_ids: strList(item.participant_ids, 30, 64),
+    estimated_cost: typeof item.estimated_cost === 'number' && item.estimated_cost >= 0 ? item.estimated_cost : undefined,
+    currency,
+    status: item.status === 'optional' ? 'optional' : 'planned',
+    min_height_cm: typeof item.min_height_cm === 'number' && item.min_height_cm >= 40 && item.min_height_cm <= 220 ? Math.round(item.min_height_cm) : undefined,
+    min_age_years: typeof item.min_age_years === 'number' && item.min_age_years >= 0 && item.min_age_years <= 99 ? Math.round(item.min_age_years) : undefined,
+    child_friendly: typeof item.child_friendly === 'boolean' ? item.child_friendly : true,
+    notes,
+    plan_b: str(item.plan_b, 300) ?? undefined,
+    time_is_estimated: typeof item.time_is_estimated === 'boolean' ? item.time_is_estimated : provenance === 'estimated',
+    provenance,
+    source_urls: sanitizeUrlList(item.source_urls, 5),
+  };
+}
+
 export function parseDraftItems(raw: unknown): ItineraryDraftItem[] {
   if (!Array.isArray(raw)) return [];
   const valid: ItineraryDraftItem[] = [];
-
   for (let i = 0; i < Math.min(raw.length, 200); i++) {
-    const entry = raw[i];
-    if (!entry || typeof entry !== 'object') continue;
-    const item = entry as Record<string, unknown>;
-
-    const date = str(item.date, 10);
-    const timeStart = str(item.time_start, 8);
-    const title = str(item.title, 200);
-    const city = str(item.city, 120);
-    if (!date || !DATE_RE.test(date) || !timeStart || !TIME_RE.test(timeStart) || !title || !city) {
-      continue;
-    }
-
-    const rawEnd = str(item.time_end, 8);
-    const timeEnd = rawEnd && TIME_RE.test(rawEnd) ? rawEnd.slice(0, 5) : undefined;
-    const provenance: ItemProvenance =
-      item.provenance === 'pdf' ||
-      item.provenance === 'web_search' ||
-      item.provenance === 'user_input' ||
-      item.provenance === 'estimated'
-        ? item.provenance
-        : 'estimated';
-
-    valid.push({
-      draft_id: str(item.draft_id, 64) ?? `draft-${i + 1}`,
-      date,
-      time_start: timeStart.slice(0, 5),
-      time_end: timeEnd,
-      city,
-      title,
-      category: normalizeCategory(item.category),
-      description: str(item.description, 500) ?? undefined,
-      location: str(item.location, 250) ?? undefined,
-      participant_ids: strList(item.participant_ids, 30, 64),
-      estimated_cost:
-        typeof item.estimated_cost === 'number' && item.estimated_cost >= 0 ? item.estimated_cost : undefined,
-      currency: str(item.currency, 6) ?? undefined,
-      status: item.status === 'optional' ? 'optional' : 'planned',
-      min_height_cm:
-        typeof item.min_height_cm === 'number' && item.min_height_cm >= 40 && item.min_height_cm <= 220
-          ? Math.round(item.min_height_cm)
-          : undefined,
-      min_age_years:
-        typeof item.min_age_years === 'number' && item.min_age_years >= 0 && item.min_age_years <= 99
-          ? Math.round(item.min_age_years)
-          : undefined,
-      child_friendly: typeof item.child_friendly === 'boolean' ? item.child_friendly : true,
-      notes: str(item.notes, 600) ?? undefined,
-      plan_b: str(item.plan_b, 300) ?? undefined,
-      time_is_estimated: typeof item.time_is_estimated === 'boolean' ? item.time_is_estimated : provenance === 'estimated',
-      provenance,
-      source_urls: sanitizeUrlList(item.source_urls, 5),
-    });
+    const parsed = parseSingleDraftItem(raw[i], i);
+    if (parsed) valid.push(parsed);
   }
-
   return valid;
 }

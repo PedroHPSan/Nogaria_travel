@@ -159,15 +159,27 @@ begin
     nullif(item ->> 'time_end', '')::time as time_end,
     coalesce(nullif(trim(item ->> 'city'), ''), 'A definir') as city,
     trim(item ->> 'title') as title,
-    coalesce(nullif(item ->> 'category', ''), 'tour') as category,
+    case
+      when item ->> 'category' in ('flight', 'hotel', 'park', 'restaurant', 'shopping', 'tour', 'rest', 'transit', 'event')
+        then item ->> 'category'
+      else 'tour'
+    end as category,
     nullif(trim(item ->> 'description'), '') as description,
     nullif(trim(item ->> 'location'), '') as location,
     coalesce(
-      (select array_agg(x::uuid) from jsonb_array_elements_text(coalesce(item -> 'participant_ids', '[]'::jsonb)) as x),
+      (
+        select array_agg(x::uuid)
+        from jsonb_array_elements_text(coalesce(item -> 'participant_ids', '[]'::jsonb)) as x
+        where x ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      ),
       '{}'::uuid[]
     ) as participant_ids,
     nullif(item ->> 'estimated_cost', '')::numeric as estimated_cost,
-    nullif(item ->> 'currency', '') as currency,
+    case
+      when upper(nullif(trim(item ->> 'currency'), '')) in ('USD', 'BRL')
+        then upper(trim(item ->> 'currency'))
+      else null
+    end as currency,
     case
       when item ->> 'status' in ('planned', 'optional') then item ->> 'status'
       else 'planned'
@@ -175,7 +187,18 @@ begin
     nullif(item ->> 'min_height_cm', '')::integer as min_height_cm,
     nullif(item ->> 'min_age_years', '')::integer as min_age_years,
     coalesce((item ->> 'child_friendly')::boolean, true) as child_friendly,
-    nullif(trim(item ->> 'notes'), '') as notes,
+    case
+      when nullif(trim(item ->> 'currency'), '') is not null
+        and upper(trim(item ->> 'currency')) not in ('USD', 'BRL')
+        then case
+          when nullif(trim(item ->> 'notes'), '') is null
+            then 'Moeda original: ' || upper(trim(item ->> 'currency'))
+          when position('Moeda original: ' || upper(trim(item ->> 'currency')) in trim(item ->> 'notes')) > 0
+            then trim(item ->> 'notes')
+          else trim(item ->> 'notes') || ' | Moeda original: ' || upper(trim(item ->> 'currency'))
+        end
+      else nullif(trim(item ->> 'notes'), '')
+    end as notes,
     coalesce((item ->> 'time_is_estimated')::boolean, false) as time_is_estimated,
     nullif(trim(item ->> 'plan_b'), '') as plan_b
   from jsonb_array_elements(v_session.draft_items) as item;
