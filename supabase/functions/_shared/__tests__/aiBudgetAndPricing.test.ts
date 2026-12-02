@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  chatWithConfiguredProvider,
   estimateCostUsd,
   evaluateTenantAiGuardrails,
+  fallbackGeminiModels,
   summarizeAiUsageRows,
 } from '../aiProvider.ts';
 import { extractJsonFromDocument } from '../claude.ts';
@@ -136,5 +138,48 @@ describe('claude — extractJsonFromDocument', () => {
     expect(sentBody).not.toHaveProperty('temperature');
     expect(res.json).toEqual({ items: [{ title: 'Magic Kingdom' }] });
     expect(res.usage).toEqual({ tokensIn: 1750, tokensOut: 300 });
+  });
+});
+
+describe('aiProvider — fallback intra-Gemini quando 3.8 retorna 503', () => {
+  it('lista modelos de reserva excluindo o atual e faz fallback para gemini-3.5-flash-lite em 503', async () => {
+    expect(fallbackGeminiModels('gemini-3.8-flash')).toEqual([
+      'gemini-3.5-flash-lite',
+      'gemini-3.6-flash',
+      'gemini-3.1-flash-lite',
+    ]);
+
+    const calledUrls: string[] = [];
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      const target = String(url);
+      calledUrls.push(target);
+      if (target.includes('gemini-3.8-flash')) {
+        return new Response(JSON.stringify({ error: { message: 'high demand' } }), { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: '{"items":[]}' }] } }],
+          usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 40 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await chatWithConfiguredProvider({
+      config: { provider: 'gemini', model_name: 'gemini-3.8-flash', temperature: 0.2 },
+      keys: { geminiApiKey: 'test-gemini-key', claudeApiKey: null },
+      systemPrompt: 'Teste',
+      history: [],
+      userText: 'Gere bloco',
+      tools: [],
+      executeTool: async () => ({}),
+    });
+
+    expect(res.provider).toBe('gemini');
+    expect(res.model).toBe('gemini-3.5-flash-lite');
+    expect(res.text).toBe('{"items":[]}');
+    expect(calledUrls.some(u => u.includes('gemini-3.8-flash'))).toBe(true);
+    expect(calledUrls.some(u => u.includes('gemini-3.5-flash-lite'))).toBe(true);
   });
 });

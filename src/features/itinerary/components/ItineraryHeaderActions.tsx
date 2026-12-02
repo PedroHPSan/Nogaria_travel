@@ -30,9 +30,9 @@ export const ItineraryHeaderActions: React.FC<ItineraryHeaderActionsProps> = ({
       <button
         type="button"
         onClick={onOpenAiWizard}
-        className="px-3.5 py-2 rounded-xl bg-brand-500/15 hover:bg-brand-500/25 border border-brand-500/40 text-brand-300 font-bold text-xs transition flex items-center gap-1.5 shadow-sm"
+        className="px-3.5 py-2 rounded-xl bg-info-500/15 hover:bg-info-500/25 border border-info-500/40 text-info-300 font-bold text-xs transition flex items-center gap-1.5 shadow-sm"
       >
-        <Sparkles className="w-3.5 h-3.5 text-brand-400" />
+        <Sparkles className="w-3.5 h-3.5 text-info-400" />
         Montar / PDF com IA
       </button>
 

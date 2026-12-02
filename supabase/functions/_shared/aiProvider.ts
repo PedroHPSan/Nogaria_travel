@@ -19,6 +19,10 @@ export type SupportedProvider = 'gemini' | 'anthropic';
 const PRICING: Record<string, { input: number; output: number }> = {
   // Preço introdutório do gemini-3.8-flash até 2026-12-31; depois 1,50/7,50 — revisar.
   [gemini.DEFAULT_GEMINI_MODEL]: { input: 0.75, output: 3.75 },
+  'gemini-3.6-flash': { input: 0.75, output: 3.75 },
+  'gemini-3.5-flash': { input: 0.75, output: 3.75 },
+  'gemini-3.5-flash-lite': { input: 0.15, output: 0.60 },
+  'gemini-3.1-flash-lite': { input: 0.15, output: 0.60 },
   'gemini-2.5-flash': { input: 0.075, output: 0.30 },
   // claude-sonnet-5-5: 2/10 por milhão; cache read sai a 0,10, mas aqui é
   // somado como entrada cheia — estimativa conservadora (superestima).
@@ -57,6 +61,33 @@ export function backupProvider(
   if (primary === 'anthropic' && keys.geminiApiKey) return { provider: 'gemini', model: gemini.DEFAULT_GEMINI_MODEL };
   if (primary === 'gemini' && keys.claudeApiKey) return { provider: 'anthropic', model: claude.DEFAULT_CLAUDE_MODEL };
   return null;
+}
+
+/** Modelos Gemini de reserva quando o modelo principal sofre 503/429 transitório. */
+export function fallbackGeminiModels(currentModel: string): string[] {
+  return ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.1-flash-lite'].filter(m => m !== currentModel);
+}
+
+function buildFallbackTargets(
+  primary: { provider: SupportedProvider; model: string },
+  keys: ProviderApiKeys,
+): Array<{ provider: SupportedProvider; model: string }> {
+  const targets: Array<{ provider: SupportedProvider; model: string }> = [];
+  if (primary.provider === 'gemini' && keys.geminiApiKey) {
+    for (const model of fallbackGeminiModels(primary.model)) {
+      targets.push({ provider: 'gemini', model });
+    }
+  }
+  const backup = backupProvider(primary.provider, keys);
+  if (backup) {
+    targets.push(backup);
+    if (backup.provider === 'gemini' && keys.geminiApiKey) {
+      for (const model of fallbackGeminiModels(backup.model)) {
+        targets.push({ provider: 'gemini', model });
+      }
+    }
+  }
+  return targets;
 }
 
 export async function chatWithConfiguredProvider(input: {
@@ -107,11 +138,18 @@ export async function chatWithConfiguredProvider(input: {
   try {
     return { ...(await run(primary)), fallbackFrom: null };
   } catch (error) {
-    const backup = backupProvider(primary.provider, input.keys);
-    if (!backup || toolsExecuted > 0) throw error;
     const reason = error instanceof Error ? error.message : String(error);
-    console.warn(`[aiProvider] ${primary.provider} falhou (${reason}); respondendo com ${backup.provider}.`);
-    return { ...(await run(backup)), fallbackFrom: { provider: primary.provider, error: reason.slice(0, 300) } };
+    const fallbacks = toolsExecuted > 0 ? [] : buildFallbackTargets(primary, input.keys);
+    let lastError: unknown = error;
+    for (const target of fallbacks) {
+      try {
+        console.warn(`[aiProvider] ${primary.provider}:${primary.model} falhou (${reason}); tentando ${target.provider}:${target.model}.`);
+        return { ...(await run(target)), fallbackFrom: { provider: primary.provider, error: reason.slice(0, 300) } };
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    throw lastError;
   }
 }
 
@@ -122,26 +160,43 @@ export async function extractDocumentWithConfiguredProvider(input: {
   base64: string;
   prompt: string;
 }): Promise<{ json: unknown; tokensIn: number; tokensOut: number; provider: SupportedProvider; model: string; costUsd: number }> {
-  const { provider, model } = resolveProvider(input.config, input.keys);
-  const client = provider === 'anthropic' ? claude : gemini;
-  const apiKey = provider === 'anthropic' ? input.keys.claudeApiKey! : input.keys.geminiApiKey!;
+  const primary = resolveProvider(input.config, input.keys);
 
-  const { json, usage } = await client.extractJsonFromDocument({
-    apiKey,
-    model,
-    mimeType: input.mimeType,
-    base64: input.base64,
-    prompt: input.prompt,
-  });
-
-  return {
-    json,
-    tokensIn: usage.tokensIn,
-    tokensOut: usage.tokensOut,
-    provider,
-    model,
-    costUsd: Number(estimateCostUsd(model, usage).toFixed(6)),
+  const runExtract = async (target: { provider: SupportedProvider; model: string }) => {
+    const client = target.provider === 'anthropic' ? claude : gemini;
+    const apiKey = target.provider === 'anthropic' ? input.keys.claudeApiKey! : input.keys.geminiApiKey!;
+    const { json, usage } = await client.extractJsonFromDocument({
+      apiKey,
+      model: target.model,
+      mimeType: input.mimeType,
+      base64: input.base64,
+      prompt: input.prompt,
+    });
+    return {
+      json,
+      tokensIn: usage.tokensIn,
+      tokensOut: usage.tokensOut,
+      provider: target.provider,
+      model: target.model,
+      costUsd: Number(estimateCostUsd(target.model, usage).toFixed(6)),
+    };
   };
+
+  try {
+    return await runExtract(primary);
+  } catch (error) {
+    const fallbacks = buildFallbackTargets(primary, input.keys);
+    let lastError: unknown = error;
+    for (const target of fallbacks) {
+      try {
+        console.warn(`[aiProvider] extração ${primary.provider}:${primary.model} falhou; tentando ${target.provider}:${target.model}.`);
+        return await runExtract(target);
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    throw lastError;
+  }
 }
 
 export type BudgetCheckResult =
