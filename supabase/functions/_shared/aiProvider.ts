@@ -113,3 +113,71 @@ export async function chatWithConfiguredProvider(input: {
     return { ...(await run(backup)), fallbackFrom: { provider: primary.provider, error: reason.slice(0, 300) } };
   }
 }
+
+export async function extractDocumentWithConfiguredProvider(input: {
+  config: ProviderConfigRow;
+  keys: ProviderApiKeys;
+  mimeType: string;
+  base64: string;
+  prompt: string;
+}): Promise<{ json: unknown; tokensIn: number; tokensOut: number; provider: SupportedProvider; model: string; costUsd: number }> {
+  const { provider, model } = resolveProvider(input.config, input.keys);
+  const client = provider === 'anthropic' ? claude : gemini;
+  const apiKey = provider === 'anthropic' ? input.keys.claudeApiKey! : input.keys.geminiApiKey!;
+
+  const { json, usage } = await client.extractJsonFromDocument({
+    apiKey,
+    model,
+    mimeType: input.mimeType,
+    base64: input.base64,
+    prompt: input.prompt,
+  });
+
+  return {
+    json,
+    tokensIn: usage.tokensIn,
+    tokensOut: usage.tokensOut,
+    provider,
+    model,
+    costUsd: Number(estimateCostUsd(model, usage).toFixed(6)),
+  };
+}
+
+export type BudgetCheckResult =
+  | { allowed: true; remainingBudgetUsd: number | null; remainingDailyTokens: number | null }
+  | { allowed: false; reason: 'daily_token_limit' | 'monthly_budget_usd'; message: string };
+
+/** Checagem pura de créditos/orçamento antes de invocar Gemini ou Claude. */
+export function evaluateTenantAiBudget(input: {
+  dailyTokenLimit: number | null | undefined;
+  monthlyBudgetUsd: number | null | undefined;
+  tokensUsedToday: number;
+  costUsdThisMonth: number;
+}): BudgetCheckResult {
+  if (typeof input.dailyTokenLimit === 'number' && input.dailyTokenLimit > 0 && input.tokensUsedToday >= input.dailyTokenLimit) {
+    return {
+      allowed: false,
+      reason: 'daily_token_limit',
+      message: `Limite diário de tokens (${input.dailyTokenLimit.toLocaleString('pt-BR')}) atingido. Tente novamente amanhã ou ajuste o limite nas configurações de IA.`,
+    };
+  }
+  if (typeof input.monthlyBudgetUsd === 'number' && input.monthlyBudgetUsd > 0 && input.costUsdThisMonth >= input.monthlyBudgetUsd) {
+    return {
+      allowed: false,
+      reason: 'monthly_budget_usd',
+      message: `Orçamento mensal de IA (US$ ${input.monthlyBudgetUsd.toFixed(2)}) atingido.`,
+    };
+  }
+
+  return {
+    allowed: true,
+    remainingBudgetUsd:
+      typeof input.monthlyBudgetUsd === 'number' && input.monthlyBudgetUsd > 0
+        ? Math.max(0, Number((input.monthlyBudgetUsd - input.costUsdThisMonth).toFixed(4)))
+        : null,
+    remainingDailyTokens:
+      typeof input.dailyTokenLimit === 'number' && input.dailyTokenLimit > 0
+        ? Math.max(0, input.dailyTokenLimit - input.tokensUsedToday)
+        : null,
+  };
+}

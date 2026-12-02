@@ -68,3 +68,26 @@ Toda tarefa de código deve seguir estas cinco etapas estruturadas:
 - Centralize o acesso a dados em serviços ou repositórios; evite chamadas diretas a drivers/clientes de banco espalhadas nos componentes visuais.
 - Evite `SELECT *` em rotas e endpoints de alto tráfego; projete apenas as colunas necessárias.
 - Valide inputs na primeira linha dos handlers de API com schemas estritos e retorne erros padronizados com status HTTP adequados.
+
+---
+
+## 6. Arquitetura de Referência & Regras de Ouro de Decisão (Diretriz Permanente)
+
+Todo novo módulo (Frontend, Edge Functions e integrações de IA) deve seguir a arquitetura **Core Puro + Adaptadores na Borda** para garantir legibilidade, revisão rápida de PRs e testabilidade sem mocks frágeis:
+
+```text
+Frontend:  View / Modal (<150 linhas) ──▶ Hook / Estado ──▶ Client Tipado (Zod) ──▶ Edge Function
+Backend:   Handler HTTP (Auth, Quota, Zod) ──▶ Orquestrador (I/O: DB/LLM/Web) ──▶ Domínio Puro (sem I/O)
+```
+
+- **Separação Core Puro vs. Borda I/O:** Regras de negócio, auditores, parsers, cálculos financeiros e máquinas de estado vivem em funções puras (sem `fetch`, `supabase` ou `Deno.env`). Handlers (`index.ts`) e clientes (`*Client.ts`) fazem apenas orquestração de I/O e validação de fronteira.
+- **Legibilidade para Revisão:** Funções curtas (< 40 linhas), *early return* com no máximo 2 níveis de aninhamento, nomes explícitos de domínio (evite termos genéricos como `process`, `handleData`, `utils2`) e zero código morto.
+
+### Regras de Ouro de Decisão
+1. **Determinístico antes de Probabilístico:** Tudo que puder ser validado por código (conflitos de horário, elegibilidade de menores, datas, URLs HTTPS, cálculo de custo/quota, pré-filtro de segurança) **não** deve ser delegado ao LLM.
+2. **Zero Escrita Silenciosa por IA (Human-in-the-Loop):** Ações mutáveis geradas por IA nunca gravam direto nas tabelas principais (`itinerary_items`, `flights`, `accommodations`, `expenses`). Toda escrita exige preview validado + autorização explícita + commit transacional.
+3. **Proveniência Obrigatória & Zero Alucinação:** Dados gerados ou extraídos por IA carregam origem explícita (`pdf`, `web_search`, `user_input`, `estimated`). Na ausência de fonte confiável, exponha a lacuna ao usuário — nunca preencha por suposição.
+4. **Isolamento de Entradas Não-Confiáveis (Anti-Injection):** Texto de usuário, PDFs e snippets web entram sempre encapsulados como dados não-confiáveis e passam por validação Zod estrita na saída.
+5. **Governança de Créditos na Porta de Entrada:** Toda nova capacidade de IA verifica RPM, RPD, `daily_token_limit` e `monthly_budget_usd` antes de chamar o provedor e registra o consumo em `ai_usage_logs`.
+6. **Golden Set & Prova Obrigatória:** Toda lógica pura nova exige teste unitário em Vitest; toda feature de IA com entrada livre ou documento externo exige casos no Golden Set de segurança.
+

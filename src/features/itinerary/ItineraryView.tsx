@@ -3,6 +3,7 @@ import { useTrip } from '../../context/TripContext';
 import { ItineraryModal } from '../../components/modals/ItineraryModal';
 import { DiningRadarModal } from '../../components/modals/DiningRadarModal';
 import { AttractionGuideModal } from '../../components/modals/AttractionGuideModal';
+import { AiItineraryWizardModal } from './components/AiItineraryWizardModal';
 import { DayTimeline } from './DayTimeline';
 import { MonthCalendar } from './MonthCalendar';
 import { ReplanBoard } from './ReplanBoard';
@@ -51,6 +52,7 @@ export const ItineraryView: React.FC = () => {
   const [editingItem, setEditingItem] = useState<ItineraryItem | null>(null);
 
   const [isDiningRadarOpen, setIsDiningRadarOpen] = useState(false);
+  const [isAiWizardOpen, setIsAiWizardOpen] = useState(false);
   const [isGuideModalOpen, setIsGuideModalOpen] = useState(false);
   const [selectedGuideItem, setSelectedGuideItem] = useState<ItineraryItem | null>(null);
 
@@ -179,6 +181,15 @@ export const ItineraryView: React.FC = () => {
         }
         actions={
           <>
+            <button
+              type="button"
+              onClick={() => setIsAiWizardOpen(true)}
+              className="px-3.5 py-2 rounded-xl bg-brand-500/15 hover:bg-brand-500/25 border border-brand-500/40 text-brand-300 font-bold text-xs transition flex items-center gap-1.5 shadow-sm"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-brand-400" />
+              Montar / PDF com IA
+            </button>
+
             <button
               type="button"
               onClick={() => setIsDiningRadarOpen(true)}
@@ -519,6 +530,16 @@ export const ItineraryView: React.FC = () => {
         isOpen={isGuideModalOpen}
         onClose={() => setIsGuideModalOpen(false)}
         item={selectedGuideItem}
+      />
+
+      <AiItineraryWizardModal
+        isOpen={isAiWizardOpen}
+        onClose={() => setIsAiWizardOpen(false)}
+        tripId={activeTrip.id}
+        tenantId={activeTrip.tenant_id}
+        startDate={activeTrip.start_date}
+        endDate={activeTrip.end_date}
+        onCommitted={() => setIsAiWizardOpen(false)}
       />
     </div>
   );
