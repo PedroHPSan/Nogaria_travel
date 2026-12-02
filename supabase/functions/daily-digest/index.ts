@@ -1,4 +1,4 @@
-import { createClient } from 'jsr:@supabase/supabase-js@2';
+import { createClient, type SupabaseClient } from 'jsr:@supabase/supabase-js@2';
 import { sendTextMessage } from '../_shared/whatsappClient.ts';
 import {
   fetchTripContext,
@@ -98,8 +98,7 @@ Deno.serve(async request => {
 });
 
 async function sendDigestForTrigger(
-  // deno-lint-ignore no-explicit-any
-  supabase: any,
+  supabase: SupabaseClient,
   config: { tenant_id: string; phone_number_id: string; timezone: string },
   trigger: { mode: DigestMode; dateIso: string },
   metaToken: string,
@@ -232,8 +231,7 @@ async function sendDigestForTrigger(
  * sem round-trip extra ao banco além da cotação de câmbio.
  */
 async function sendBudgetCheckin(
-  // deno-lint-ignore no-explicit-any
-  supabase: any,
+  supabase: SupabaseClient,
   config: { tenant_id: string; phone_number_id: string },
   ctx: Awaited<ReturnType<typeof fetchTripContext>>,
   dateIso: string,
@@ -281,8 +279,7 @@ async function sendBudgetCheckin(
  * contexto, dedupe via whatsapp_messages e envio.
  */
 async function checkConditionsAlert(
-  // deno-lint-ignore no-explicit-any
-  supabase: any,
+  supabase: SupabaseClient,
   config: { tenant_id: string; phone_number_id: string; timezone: string; quiet_hours_start: string | null; quiet_hours_end: string | null },
   todayIso: string,
   now: Date,
