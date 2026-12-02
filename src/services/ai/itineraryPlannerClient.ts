@@ -1,3 +1,4 @@
+import { FunctionsHttpError } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { supabase } from '../supabaseClient';
 
@@ -54,6 +55,10 @@ export const PlanningSessionSchema = z.object({
   grilling_items: z.array(GrillingFindingSchema).default([]),
   draft_items: z.array(DraftItemSchema).default([]),
   completed_blocks: z.array(z.string()).default([]),
+  pending_empty_dates: z.preprocess(
+    val => (val === null ? undefined : val),
+    z.array(z.string()).optional(),
+  ),
   total_tokens_in: z.number().default(0),
   total_tokens_out: z.number().default(0),
   total_cost_usd: z.number().default(0),
@@ -62,6 +67,11 @@ export const PlanningSessionSchema = z.object({
 export type PlanningSession = z.infer<typeof PlanningSessionSchema>;
 export type GrillingFindingClient = z.infer<typeof GrillingFindingSchema>;
 export type DraftItemClient = z.infer<typeof DraftItemSchema>;
+
+export interface PlannerProviderConfig {
+  provider: 'gemini' | 'anthropic';
+  model_name: string;
+}
 
 export interface BudgetStatusResponse {
   allowed: boolean;
@@ -81,15 +91,42 @@ export interface TripPlanningParameters {
   dietary_or_mobility_notes?: string;
 }
 
+async function extractPlannerErrorMessage(error: unknown): Promise<string | undefined> {
+  if (error instanceof FunctionsHttpError && error.context instanceof Response) {
+    try {
+      const body = await error.context.clone().json();
+      if (body && typeof body === 'object' && typeof (body as { error?: unknown }).error === 'string') {
+        return (body as { error: string }).error;
+      }
+    } catch {
+      // Fallback para error.message padrão caso o corpo não seja JSON.
+    }
+  }
+  return error instanceof Error && error.message ? error.message : undefined;
+}
+
 async function invokePlanner<T>(body: Record<string, unknown>): Promise<{ data?: T; error?: string }> {
   const { data, error } = await supabase.functions.invoke('itinerary-planner', { body });
   if (error) {
-    return { error: error.message || 'Erro ao comunicar com o Planejador de IA.' };
+    const detailed = await extractPlannerErrorMessage(error);
+    return { error: detailed || 'Erro ao comunicar com o Planejador de IA.' };
   }
   if (data && typeof data === 'object' && 'error' in data && typeof (data as { error: unknown }).error === 'string') {
     return { error: (data as { error: string }).error };
   }
   return { data: data as T };
+}
+
+function parseSessionPayload(rawSession: unknown, topLevelPendingEmptyDates?: unknown): PlanningSession | null {
+  const parsed = PlanningSessionSchema.safeParse(rawSession);
+  if (!parsed.success) return null;
+  if (!parsed.data.pending_empty_dates && Array.isArray(topLevelPendingEmptyDates)) {
+    const emptyParsed = z.array(z.string()).safeParse(topLevelPendingEmptyDates);
+    if (emptyParsed.success) {
+      return { ...parsed.data, pending_empty_dates: emptyParsed.data };
+    }
+  }
+  return parsed.data;
 }
 
 export async function fetchPlannerBudgetStatus(tripId: string): Promise<{ data?: BudgetStatusResponse; error?: string }> {
@@ -112,11 +149,33 @@ export async function fetchPlannerBudgetStatus(tripId: string): Promise<{ data?:
   };
 }
 
-export async function startScratchPlanning(tripId: string, parameters: TripPlanningParameters) {
-  const res = await invokePlanner<{ session: unknown }>({ action: 'start_scratch', trip_id: tripId, parameters });
+export async function fetchActivePlanningSession(
+  tripId: string,
+): Promise<{ session?: PlanningSession | null; error?: string }> {
+  const res = await invokePlanner<{ session: unknown; pending_empty_dates?: unknown }>({
+    action: 'get_active_session',
+    trip_id: tripId,
+  });
   if (res.error || !res.data) return { error: res.error };
-  const parsed = PlanningSessionSchema.safeParse(res.data.session);
-  return parsed.success ? { session: parsed.data } : { error: 'Resposta inválida da sessão.' };
+  if (!res.data.session) return { session: null };
+  const session = parseSessionPayload(res.data.session, res.data.pending_empty_dates);
+  return session ? { session } : { error: 'Resposta inválida da sessão ativa.' };
+}
+
+export async function startScratchPlanning(
+  tripId: string,
+  parameters: TripPlanningParameters,
+  providerConfig?: PlannerProviderConfig,
+) {
+  const res = await invokePlanner<{ session: unknown; pending_empty_dates?: unknown }>({
+    action: 'start_scratch',
+    trip_id: tripId,
+    parameters,
+    ...(providerConfig ? { provider_config: providerConfig } : {}),
+  });
+  if (res.error || !res.data) return { error: res.error };
+  const session = parseSessionPayload(res.data.session, res.data.pending_empty_dates);
+  return session ? { session } : { error: 'Resposta inválida da sessão.' };
 }
 
 export async function uploadAndImportPdf(input: {
@@ -124,6 +183,7 @@ export async function uploadAndImportPdf(input: {
   tripId: string;
   file: File;
   saveToDocuments: boolean;
+  providerConfig?: PlannerProviderConfig;
 }) {
   if (input.file.type !== 'application/pdf') {
     return { error: 'Envie apenas arquivos PDF (.pdf).' };
@@ -139,16 +199,17 @@ export async function uploadAndImportPdf(input: {
   });
   if (uploadErr) return { error: `Falha ao enviar PDF: ${uploadErr.message}` };
 
-  const res = await invokePlanner<{ session: unknown }>({
+  const res = await invokePlanner<{ session: unknown; pending_empty_dates?: unknown }>({
     action: 'import_pdf',
     trip_id: input.tripId,
     pdf_storage_path: filePath,
     save_pdf_to_documents: input.saveToDocuments,
+    ...(input.providerConfig ? { provider_config: input.providerConfig } : {}),
   });
 
   if (res.error || !res.data) return { error: res.error };
-  const parsed = PlanningSessionSchema.safeParse(res.data.session);
-  return parsed.success ? { session: parsed.data } : { error: 'Resposta inválida da importação de PDF.' };
+  const session = parseSessionPayload(res.data.session, res.data.pending_empty_dates);
+  return session ? { session } : { error: 'Resposta inválida da importação de PDF.' };
 }
 
 export async function submitGrillingDecisions(input: {
@@ -156,27 +217,33 @@ export async function submitGrillingDecisions(input: {
   sessionId: string;
   decisions: Array<{ finding_id: string; decision: 'approved' | 'rejected' | 'custom'; user_note?: string }>;
 }) {
-  const res = await invokePlanner<{ session: unknown }>({
+  const res = await invokePlanner<{ session: unknown; pending_empty_dates?: unknown }>({
     action: 'answer_grilling',
     trip_id: input.tripId,
     session_id: input.sessionId,
     decisions: input.decisions,
   });
   if (res.error || !res.data) return { error: res.error };
-  const parsed = PlanningSessionSchema.safeParse(res.data.session);
-  return parsed.success ? { session: parsed.data } : { error: 'Resposta inválida do Grilling.' };
+  const session = parseSessionPayload(res.data.session, res.data.pending_empty_dates);
+  return session ? { session } : { error: 'Resposta inválida do Grilling.' };
 }
 
-export async function generateDraftBlock(input: { tripId: string; sessionId: string; blockDates: string[] }) {
-  const res = await invokePlanner<{ session: unknown }>({
+export async function generateDraftBlock(input: {
+  tripId: string;
+  sessionId: string;
+  blockDates: string[];
+  providerConfig?: PlannerProviderConfig;
+}) {
+  const res = await invokePlanner<{ session: unknown; pending_empty_dates?: unknown }>({
     action: 'generate_draft_block',
     trip_id: input.tripId,
     session_id: input.sessionId,
     block_dates: input.blockDates,
+    ...(input.providerConfig ? { provider_config: input.providerConfig } : {}),
   });
   if (res.error || !res.data) return { error: res.error };
-  const parsed = PlanningSessionSchema.safeParse(res.data.session);
-  return parsed.success ? { session: parsed.data } : { error: 'Resposta inválida ao gerar bloco.' };
+  const session = parseSessionPayload(res.data.session, res.data.pending_empty_dates);
+  return session ? { session } : { error: 'Resposta inválida ao gerar bloco.' };
 }
 
 export async function commitPlannedDraft(tripId: string, sessionId: string) {

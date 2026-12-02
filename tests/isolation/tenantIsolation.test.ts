@@ -94,6 +94,7 @@ describe.skipIf(!configured)('isolamento entre tenants (RLS)', () => {
 
   afterAll(async () => {
     if (!admin) return;
+    if (b?.tenantId) await admin.storage.from('trip-documents-temp').remove([`${b.tenantId}/secret.pdf`]);
     for (const tenantId of createdTenantIds) await admin.from('tenants').delete().eq('id', tenantId);
     for (const userId of createdUserIds) await admin.auth.admin.deleteUser(userId);
   });
@@ -164,6 +165,80 @@ describe.skipIf(!configured)('isolamento entre tenants (RLS)', () => {
 
     const { data: fromB } = await cClient.from('trips').select('id').eq('id', b.tripId);
     expect(fromB).toEqual([]);
+  });
+
+  it('sessões de planejamento de outro tenant são invisíveis e imutáveis (SELECT, UPDATE, DELETE)', async () => {
+    const { data: sessionB, error: seedErr } = await admin
+      .from('itinerary_planning_sessions')
+      .insert({
+        tenant_id: b.tenantId,
+        trip_id: b.tripId,
+        created_by: b.userId,
+        mode: 'scratch',
+        status: 'awaiting_approval',
+        draft_items: [{ draft_id: 'd-secret', title: 'Roteiro B' }],
+      })
+      .select('id, status')
+      .single();
+    expect(seedErr).toBeNull();
+    expect(sessionB).not.toBeNull();
+
+    const { data: selected, error: selectErr } = await a.client
+      .from('itinerary_planning_sessions')
+      .select('id')
+      .eq('id', sessionB!.id);
+    expect(selectErr).toBeNull();
+    expect(selected).toEqual([]);
+
+    const { data: updated } = await a.client
+      .from('itinerary_planning_sessions')
+      .update({ status: 'cancelled' })
+      .eq('id', sessionB!.id)
+      .select('id');
+    expect(updated ?? []).toEqual([]);
+
+    const { data: deleted } = await a.client
+      .from('itinerary_planning_sessions')
+      .delete()
+      .eq('id', sessionB!.id)
+      .select('id');
+    expect(deleted ?? []).toEqual([]);
+
+    const { data: intact } = await admin
+      .from('itinerary_planning_sessions')
+      .select('id, status')
+      .eq('id', sessionB!.id)
+      .single();
+    expect(intact?.status).toBe('awaiting_approval');
+  });
+
+  it('não dá para enviar, listar, baixar ou apagar PDF de outro tenant em trip-documents-temp', async () => {
+    const secretPath = `${b.tenantId}/secret.pdf`;
+    const pdfBytes = new TextEncoder().encode('%PDF-1.4\n%isolation-test');
+
+    const { error: uploadErr } = await a.client.storage
+      .from('trip-documents-temp')
+      .upload(secretPath, pdfBytes, { contentType: 'application/pdf' });
+    expect(uploadErr).not.toBeNull();
+
+    const { error: adminUploadErr } = await admin.storage
+      .from('trip-documents-temp')
+      .upload(secretPath, pdfBytes, { contentType: 'application/pdf', upsert: true });
+    expect(adminUploadErr).toBeNull();
+
+    const { data: listed } = await a.client.storage.from('trip-documents-temp').list(b.tenantId);
+    expect(listed?.some(entry => entry.name === 'secret.pdf') ?? false).toBe(false);
+
+    const { data: downloaded, error: dlErr } = await a.client.storage.from('trip-documents-temp').download(secretPath);
+    expect(dlErr).not.toBeNull();
+    expect(downloaded).toBeNull();
+
+    const { data: removed } = await a.client.storage.from('trip-documents-temp').remove([secretPath]);
+    expect(removed ?? []).toEqual([]);
+
+    const { data: stillThere, error: verifyErr } = await admin.storage.from('trip-documents-temp').download(secretPath);
+    expect(verifyErr).toBeNull();
+    expect(stillThere).not.toBeNull();
   });
 
   it('admin apaga o próprio tenant e a cascata leva mensagens e logs junto', async () => {
