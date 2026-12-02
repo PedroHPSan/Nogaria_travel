@@ -32,7 +32,7 @@ export const ParticipantsView: React.FC = () => {
     setIsModalOpen(true);
   };
 
-  const handleSave = (data: any) => {
+  const handleSave = (data: Omit<Participant, 'id' | 'age' | 'is_minor'>) => {
     if (editingParticipant) {
       updateParticipant(editingParticipant.id, data);
     } else {
@@ -55,6 +55,7 @@ export const ParticipantsView: React.FC = () => {
               className="px-3 py-2 rounded-xl bg-ink-900 border border-ink-800 text-xs text-ink-100 focus:outline-none focus:border-info-500 w-44"
             />
             <button
+              type="button"
               onClick={handleOpenAdd}
               className="px-4 py-2 rounded-xl bg-info-600 hover:bg-info-500 text-white font-bold text-xs shadow-lg shadow-info-600/30 transition flex items-center gap-1.5 shrink-0"
             >
@@ -90,6 +91,7 @@ export const ParticipantsView: React.FC = () => {
                 </span>
 
                 <button
+                  type="button"
                   onClick={() => handleOpenEdit(p)}
                   className="p-1.5 rounded-lg bg-ink-800/80 text-ink-300 hover:text-ink-100 hover:bg-ink-700 transition"
                   title="Editar Participante"
@@ -98,6 +100,7 @@ export const ParticipantsView: React.FC = () => {
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => {
                     if (confirm(`Deseja remover ${p.full_name} do grupo?`)) {
                       deleteParticipant(p.id);
