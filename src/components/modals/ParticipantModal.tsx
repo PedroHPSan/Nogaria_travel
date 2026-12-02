@@ -18,10 +18,13 @@ import {
   type AvatarGender
 } from '../../services/avatarGenerator';
 
+type VisaStatus = NonNullable<Participant['visa_status']>;
+const VISA_STATUS_OPTIONS: readonly VisaStatus[] = ['valid', 'pending', 'exempt', 'expired'];
+
 interface ParticipantModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (participant: any) => void;
+  onSave: (participant: Omit<Participant, 'id' | 'age' | 'is_minor'>) => void;
   initialData?: Participant | null;
   existingParticipants: Participant[];
   tripId: string;
@@ -61,7 +64,7 @@ export const ParticipantModal: React.FC<ParticipantModalProps> = ({
   const [responsibleId, setResponsibleId] = useState('');
   const [passportNumber, setPassportNumber] = useState('');
   const [passportExpiry, setPassportExpiry] = useState('');
-  const [visaStatus, setVisaStatus] = useState<'valid' | 'pending' | 'exempt' | 'expired'>('valid');
+  const [visaStatus, setVisaStatus] = useState<VisaStatus>('valid');
   const [heightCm, setHeightCm] = useState<number | ''>('');
   const [whatsappPhone, setWhatsappPhone] = useState('');
   const [canManageItinerary, setCanManageItinerary] = useState(false);
@@ -451,7 +454,10 @@ export const ParticipantModal: React.FC<ParticipantModalProps> = ({
             <label className="block text-ink-300 font-semibold mb-1">Status do Visto EUA</label>
             <select
               value={visaStatus}
-              onChange={e => setVisaStatus(e.target.value as any)}
+              onChange={e => {
+                const next = VISA_STATUS_OPTIONS.find(opt => opt === e.target.value);
+                if (next) setVisaStatus(next);
+              }}
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
             >
               <option value="valid">Visto Válido (Aprovado)</option>

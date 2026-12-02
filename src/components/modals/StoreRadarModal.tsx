@@ -46,8 +46,8 @@ export const StoreRadarModal: React.FC<StoreRadarModalProps> = ({
       setPlaces(res.places);
       setFromCache(res.fromCache);
       setHasSearched(true);
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Erro ao consultar lojas.');
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'Erro ao consultar lojas.');
     } finally {
       setIsLoading(false);
     }

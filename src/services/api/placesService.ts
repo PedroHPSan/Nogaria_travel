@@ -1,4 +1,45 @@
+import { z } from 'zod';
 import { todayLocalIso } from '../dateUtils';
+
+const GooglePlaceResultSchema = z
+  .object({
+    place_id: z.string(),
+    name: z.string(),
+    formatted_address: z.string().optional(),
+    vicinity: z.string().optional(),
+    rating: z.number().optional(),
+    user_ratings_total: z.number().optional(),
+    opening_hours: z
+      .object({
+        open_now: z.boolean().optional(),
+      })
+      .passthrough()
+      .optional(),
+    types: z.array(z.string()).optional(),
+    price_level: z.number().optional(),
+  })
+  .passthrough();
+
+const GooglePlacesResponseSchema = z
+  .object({
+    status: z.string(),
+    error_message: z.string().optional(),
+    results: z.array(GooglePlaceResultSchema).optional(),
+  })
+  .passthrough();
+
+type GooglePlaceResult = z.infer<typeof GooglePlaceResultSchema>;
+
+function parseGooglePlacesResponse(raw: unknown): GooglePlaceResult[] {
+  const parsed = GooglePlacesResponseSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new Error('Resposta inválida da API do Google Places.');
+  }
+  if (parsed.data.status !== 'OK' && parsed.data.status !== 'ZERO_RESULTS') {
+    throw new Error(parsed.data.error_message || `Status Google: ${parsed.data.status}`);
+  }
+  return parsed.data.results ?? [];
+}
 
 export interface StorePlace {
   placeId: string;
@@ -178,12 +219,10 @@ export async function searchStores(
     const res = await fetch(url.toString());
     if (!res.ok) throw new Error(`Google API status: ${res.status}`);
 
-    const json = await res.json();
-    if (json.status !== 'OK' && json.status !== 'ZERO_RESULTS') {
-      throw new Error(json.error_message || `Status Google: ${json.status}`);
-    }
+    const rawJson: unknown = await res.json();
+    const results = parseGooglePlacesResponse(rawJson);
 
-    const places: StorePlace[] = (json.results || []).slice(0, 10).map((r: any) => ({
+    const places: StorePlace[] = results.slice(0, 10).map((r) => ({
       placeId: r.place_id,
       name: r.name,
       address: r.formatted_address || r.vicinity || '',
@@ -391,8 +430,8 @@ export async function searchBudgetDining(
     const res = await fetch(url.toString());
     if (!res.ok) throw new Error(`Google API status: ${res.status}`);
 
-    const json = await res.json();
-    const results: any[] = json.results || [];
+    const rawJson: unknown = await res.json();
+    const results = parseGooglePlacesResponse(rawJson);
 
     const places: DiningPlace[] = results.slice(0, 10).map((r) => {
       const pLevel = (r.price_level === 1 ? 1 : r.price_level === 2 ? 2 : 1) as 1 | 2;
@@ -659,8 +698,8 @@ export async function searchHotelServices(
     const res = await fetch(url.toString());
     if (!res.ok) throw new Error(`Google API status: ${res.status}`);
 
-    const json = await res.json();
-    const results: any[] = json.results || [];
+    const rawJson: unknown = await res.json();
+    const results = parseGooglePlacesResponse(rawJson);
 
     const places: HotelServicePlace[] = results.slice(0, 10).map((r) => {
       const isPharm = r.name.toLowerCase().includes('walgreens') || r.name.toLowerCase().includes('cvs') || r.name.toLowerCase().includes('pharmacy');

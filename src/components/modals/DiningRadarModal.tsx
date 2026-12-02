@@ -28,8 +28,8 @@ export const DiningRadarModal: React.FC<DiningRadarModalProps> = ({
       const res = await searchBudgetDining(dest, price);
       setPlaces(res.places);
       setFromCache(res.fromCache);
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Erro ao carregar opções de alimentação.');
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'Erro ao carregar opções de alimentação.');
     } finally {
       setIsLoading(false);
     }
