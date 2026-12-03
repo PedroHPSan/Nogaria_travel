@@ -2,13 +2,13 @@ import type { SupabaseClient } from 'jsr:@supabase/supabase-js@2';
 import { jsonWithCors } from '../_shared/cors.ts';
 import {
   chatWithConfiguredProvider,
+  checkTenantAiQuotaAtomic,
   deriveAgeYears,
   estimateCostUsd,
-  evaluateStrictTenantAiGuardrails,
   extractDocumentWithConfiguredProvider,
   resolveProvider,
-  summarizeAiUsageRows,
   type GuardrailCheckResult,
+  type GuardrailDenialReason,
   type ProviderApiKeys,
   type ProviderConfigRow,
 } from '../_shared/aiProvider.ts';
@@ -99,43 +99,38 @@ export function applyProviderOverride(
 
 export async function loadTenantAiContext(supabase: SupabaseClient, tenantId: string): Promise<TenantAiContext> {
   const now = new Date();
-  const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
-  const [cfgRes, logsRes] = await Promise.all([
-    supabase
-      .from('ai_provider_configs')
-      .select('provider, model_name, temperature, daily_token_limit, monthly_budget_usd')
-      .eq('tenant_id', tenantId)
-      .eq('is_active', true)
-      .order('is_default', { ascending: false })
-      .limit(1)
-      .maybeSingle(),
-    supabase
-      .from('ai_usage_logs')
-      .select('tokens_input, tokens_output, estimated_cost_usd, timestamp')
-      .eq('tenant_id', tenantId)
-      .gte('timestamp', monthStart),
-  ]);
+  const cfgRes = await supabase
+    .from('ai_provider_configs')
+    .select('provider, model_name, temperature, daily_token_limit, monthly_budget_usd')
+    .eq('tenant_id', tenantId)
+    .eq('is_active', true)
+    .order('is_default', { ascending: false })
+    .limit(1)
+    .maybeSingle();
 
-  const usageReadFailed = Boolean(logsRes.error);
-  if (logsRes.error) console.error('[itinerary-planner] Erro ao carregar ai_usage_logs:', { error: logsRes.error });
-  const summary = summarizeAiUsageRows(logsRes.data ?? [], now);
   const cfg = cfgRes.data;
-  const guardrail = evaluateStrictTenantAiGuardrails({
-    dailyTokenLimit: cfg?.daily_token_limit,
-    monthlyBudgetUsd: cfg?.monthly_budget_usd,
-    tokensUsedToday: summary.tokensUsedToday,
-    costUsdThisMonth: summary.costUsdThisMonth,
-    requestsLastMinute: summary.requestsLastMinute,
-    requestsToday: summary.requestsToday,
+  const quota = await checkTenantAiQuotaAtomic(supabase, {
+    tenantId,
     rpmLimit: PLANNER_RPM_LIMIT,
     rpdLimit: PLANNER_RPD_LIMIT,
-  });
+    dailyTokenLimit: cfg?.daily_token_limit,
+    monthlyBudgetUsd: cfg?.monthly_budget_usd,
+  }, now);
+
+  const usageReadFailed = !quota.allowed && quota.httpStatus === 503;
+  const guardrail: GuardrailCheckResult = quota.allowed
+    ? { allowed: true, remainingBudgetUsd: quota.remainingBudgetUsd, remainingDailyTokens: quota.remainingDailyTokens }
+    : {
+        allowed: false,
+        reason: (quota.reason === 'quota_check_unavailable' ? 'daily_token_limit' : quota.reason) as GuardrailDenialReason,
+        message: quota.message,
+      };
 
   return {
     config: { provider: cfg?.provider ?? 'gemini', model_name: cfg?.model_name ?? DEFAULT_GEMINI_MODEL, temperature: cfg?.temperature ?? 0.2 },
     guardrail,
-    tokensUsedToday: summary.tokensUsedToday,
-    costUsdThisMonth: summary.costUsdThisMonth,
+    tokensUsedToday: quota.tokensUsedToday ?? 0,
+    costUsdThisMonth: quota.costUsdThisMonth ?? 0,
     usageReadFailed,
   };
 }

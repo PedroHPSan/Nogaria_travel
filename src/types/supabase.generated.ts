@@ -1282,8 +1282,12 @@ export type Database = {
           relationship: string
           responsible_participant_id: string | null
           trip_id: string
+          user_id: string | null
           visa_status: string | null
+          whatsapp_opt_in: boolean
           whatsapp_phone: string | null
+          whatsapp_verification_code: string | null
+          whatsapp_verified_at: string | null
         }
         Insert: {
           avatar_color?: string
@@ -1309,8 +1313,12 @@ export type Database = {
           relationship: string
           responsible_participant_id?: string | null
           trip_id: string
+          user_id?: string | null
           visa_status?: string | null
+          whatsapp_opt_in?: boolean
           whatsapp_phone?: string | null
+          whatsapp_verification_code?: string | null
+          whatsapp_verified_at?: string | null
         }
         Update: {
           avatar_color?: string
@@ -1336,8 +1344,12 @@ export type Database = {
           relationship?: string
           responsible_participant_id?: string | null
           trip_id?: string
+          user_id?: string | null
           visa_status?: string | null
+          whatsapp_opt_in?: boolean
           whatsapp_phone?: string | null
+          whatsapp_verification_code?: string | null
+          whatsapp_verified_at?: string | null
         }
         Relationships: [
           {
@@ -1359,6 +1371,13 @@ export type Database = {
             columns: ["trip_id"]
             isOneToOne: false
             referencedRelation: "trips"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "participants_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
             referencedColumns: ["id"]
           },
         ]
@@ -1538,6 +1557,30 @@ export type Database = {
           },
         ]
       }
+      storage_cleanup_queue: {
+        Row: {
+          bucket_id: string
+          created_at: string
+          id: string
+          object_path: string
+          tenant_id: string
+        }
+        Insert: {
+          bucket_id: string
+          created_at?: string
+          id?: string
+          object_path: string
+          tenant_id: string
+        }
+        Update: {
+          bucket_id?: string
+          created_at?: string
+          id?: string
+          object_path?: string
+          tenant_id?: string
+        }
+        Relationships: []
+      }
       tasks: {
         Row: {
           assigned_to_id: string | null
@@ -1597,7 +1640,9 @@ export type Database = {
           accepted_at: string | null
           created_at: string
           email: string
+          expires_at: string
           id: string
+          invite_token: string
           invited_by_id: string | null
           role: string
           tenant_id: string
@@ -1606,7 +1651,9 @@ export type Database = {
           accepted_at?: string | null
           created_at?: string
           email: string
+          expires_at?: string
           id?: string
+          invite_token?: string
           invited_by_id?: string | null
           role: string
           tenant_id: string
@@ -1615,7 +1662,9 @@ export type Database = {
           accepted_at?: string | null
           created_at?: string
           email?: string
+          expires_at?: string
           id?: string
+          invite_token?: string
           invited_by_id?: string | null
           role?: string
           tenant_id?: string
@@ -1963,6 +2012,7 @@ export type Database = {
           reminder_cooldown_minutes: number
           reminder_lead_minutes: number
           reminders_enabled: boolean
+          routing_mode: string
           tenant_id: string
           timezone: string
         }
@@ -1978,13 +2028,14 @@ export type Database = {
           id?: string
           message_retention_days?: number
           monthly_message_quota?: number | null
-          phone_number_id: string
+          phone_number_id?: string
           provider?: string
           quiet_hours_end?: string
           quiet_hours_start?: string
           reminder_cooldown_minutes?: number
           reminder_lead_minutes?: number
           reminders_enabled?: boolean
+          routing_mode?: string
           tenant_id: string
           timezone?: string
         }
@@ -2007,6 +2058,7 @@ export type Database = {
           reminder_cooldown_minutes?: number
           reminder_lead_minutes?: number
           reminders_enabled?: boolean
+          routing_mode?: string
           tenant_id?: string
           timezone?: string
         }
@@ -2064,6 +2116,45 @@ export type Database = {
           },
         ]
       }
+      whatsapp_sessions: {
+        Row: {
+          active_tenant_id: string
+          active_trip_id: string | null
+          platform_phone_number_id: string
+          sender_phone: string
+          updated_at: string
+        }
+        Insert: {
+          active_tenant_id: string
+          active_trip_id?: string | null
+          platform_phone_number_id: string
+          sender_phone: string
+          updated_at?: string
+        }
+        Update: {
+          active_tenant_id?: string
+          active_trip_id?: string | null
+          platform_phone_number_id?: string
+          sender_phone?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "whatsapp_sessions_active_tenant_id_fkey"
+            columns: ["active_tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "whatsapp_sessions_active_trip_id_fkey"
+            columns: ["active_trip_id"]
+            isOneToOne: false
+            referencedRelation: "trips"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
     }
     Views: {
       tenant_monthly_ai_costs: {
@@ -2086,6 +2177,7 @@ export type Database = {
       }
     }
     Functions: {
+      accept_tenant_invite: { Args: { p_token: string }; Returns: string }
       apply_itinerary_changes: {
         Args: { p_changes: Json; p_trip_id: string }
         Returns: Json
@@ -2098,9 +2190,25 @@ export type Database = {
       }
       create_tenant_with_owner: { Args: { p_name: string }; Returns: string }
       delete_tenant: { Args: { p_tenant_id: string }; Returns: undefined }
+      generate_whatsapp_verification_code: {
+        Args: { p_participant_id: string }
+        Returns: string
+      }
       is_tenant_admin: { Args: { p_tenant_id: string }; Returns: boolean }
       is_tenant_member: { Args: { p_tenant_id: string }; Returns: boolean }
       is_trip_member: { Args: { p_trip_id: string }; Returns: boolean }
+      list_my_pending_invites: {
+        Args: never
+        Returns: {
+          created_at: string
+          expires_at: string
+          id: string
+          invite_token: string
+          role: string
+          tenant_id: string
+          tenant_name: string
+        }[]
+      }
       plan_message_quota: { Args: { p_plan: string }; Returns: number }
       purge_expired_whatsapp_data: {
         Args: never
@@ -2109,6 +2217,16 @@ export type Database = {
           messages_deleted: number
           tenant_id: string
         }[]
+      }
+      reserve_ai_quota: {
+        Args: {
+          p_daily_token_limit: number
+          p_monthly_budget_usd: number
+          p_rpd_limit: number
+          p_rpm_limit: number
+          p_tenant_id: string
+        }
+        Returns: Json
       }
       search_itinerary_items: {
         Args: {

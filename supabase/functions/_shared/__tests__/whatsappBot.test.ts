@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { formatDailyDigest, formatDatePtBr, type DigestItineraryItem } from '../formatter.ts';
 import {
   buildSystemPrompt,
@@ -20,9 +20,17 @@ import {
   resolveGeminiModel,
   sanitizeHistory,
 } from '../gemini.ts';
-import { DEFAULT_AI_RPM_LIMIT, DEFAULT_TENANT_DAILY_TOKEN_LIMIT } from '../aiProvider.ts';
+import {
+  DEFAULT_AI_RPM_LIMIT,
+  DEFAULT_TENANT_DAILY_TOKEN_LIMIT,
+  checkTenantAiQuotaAtomic,
+  evaluateStrictTenantAiGuardrails,
+  summarizeAiUsageRows,
+  type AiUsageLogSummaryRow,
+} from '../aiProvider.ts';
 import { downloadMedia, sendTextMessage, sendTypingIndicator } from '../whatsappClient.ts';
 import {
+  checkQuota,
   loadTenantAiAndBudget,
   processMessages,
   verifyWhatsappSignature,
@@ -527,6 +535,9 @@ type FakeRow = Record<string, unknown>;
 function createWebhookTestSupabase(options: {
   seed?: Record<string, FakeRow[]>;
   tableErrors?: Record<string, { message: string }>;
+  rpcError?: { message: string };
+  disableRpc?: boolean;
+  now?: Date;
 }) {
   const tables: Record<string, FakeRow[]> = {
     whatsapp_configs: [
@@ -561,6 +572,8 @@ function createWebhookTestSupabase(options: {
         is_minor: false,
         height_cm: 180,
         whatsapp_phone: '5511999990001',
+        whatsapp_opt_in: true,
+        whatsapp_verified_at: '2026-01-01T00:00:00Z',
         can_manage_itinerary: true,
         can_manage_budget: true,
       },
@@ -572,6 +585,8 @@ function createWebhookTestSupabase(options: {
         is_minor: false,
         height_cm: 165,
         whatsapp_phone: '5511999990002',
+        whatsapp_opt_in: true,
+        whatsapp_verified_at: '2026-01-01T00:00:00Z',
         can_manage_itinerary: false,
         can_manage_budget: false,
       },
@@ -580,6 +595,7 @@ function createWebhookTestSupabase(options: {
     tasks: [],
     flights: [],
     whatsapp_messages: [],
+    whatsapp_sessions: [],
     ai_provider_configs: [],
     ai_usage_logs: [],
     participant_locations: [],
@@ -588,10 +604,12 @@ function createWebhookTestSupabase(options: {
 
   function makeBuilder(table: string) {
     const filters: Array<(row: FakeRow) => boolean> = [];
-    let action: 'select' | 'insert' | 'upsert' = 'select';
+    let action: 'select' | 'insert' | 'upsert' | 'update' = 'select';
     let payload: FakeRow | null = null;
+    let onConflictCols: string[] = [];
     let single = false;
     let headOnly = false;
+    let limitCount: number | null = null;
 
     const exec = () => {
       const tableErr = options.tableErrors?.[table];
@@ -603,12 +621,25 @@ function createWebhookTestSupabase(options: {
         rows.push(row);
         return { data: single ? row : [row], error: null };
       }
+      if (action === 'update') {
+        const matched = rows.filter(r => filters.every(f => f(r)));
+        for (const r of matched) Object.assign(r, payload);
+        return { data: single ? (matched[0] ?? null) : matched, error: null };
+      }
       if (action === 'upsert') {
-        rows.push({ id: crypto.randomUUID(), ...payload });
+        const existing = onConflictCols.length > 0
+          ? rows.find(r => onConflictCols.every(col => r[col] === payload?.[col]))
+          : undefined;
+        if (existing) {
+          Object.assign(existing, payload);
+        } else {
+          rows.push({ id: crypto.randomUUID(), ...payload });
+        }
         return { data: null, error: null };
       }
 
-      const matched = rows.filter(r => filters.every(f => f(r)));
+      const matchedAll = rows.filter(r => filters.every(f => f(r)));
+      const matched = limitCount !== null ? matchedAll.slice(0, limitCount) : matchedAll;
       if (headOnly) return { data: null, count: matched.length, error: null };
       return { data: single ? (matched[0] ?? null) : matched, error: null };
     };
@@ -624,9 +655,15 @@ function createWebhookTestSupabase(options: {
         payload = obj;
         return builder;
       },
-      upsert(obj: FakeRow) {
+      update(obj: FakeRow) {
+        action = 'update';
+        payload = obj;
+        return builder;
+      },
+      upsert(obj: FakeRow, opts?: { onConflict?: string }) {
         action = 'upsert';
         payload = obj;
+        onConflictCols = opts?.onConflict ? opts.onConflict.split(',').map(s => s.trim()).filter(Boolean) : [];
         return builder;
       },
       eq(col: string, val: unknown) {
@@ -655,7 +692,8 @@ function createWebhookTestSupabase(options: {
       order() {
         return builder;
       },
-      limit() {
+      limit(n?: number) {
+        if (typeof n === 'number') limitCount = n;
         return builder;
       },
       maybeSingle() {
@@ -677,13 +715,55 @@ function createWebhookTestSupabase(options: {
     return builder;
   }
 
-  return {
+  const client: Record<string, unknown> = {
     tables,
     from(table: string) {
       return makeBuilder(table);
     },
-    // deno-lint-ignore no-explicit-any
-  } as any;
+  };
+
+  if (!options.disableRpc) {
+    client.rpc = async (fn: string, params?: Record<string, unknown>) => {
+      if (fn !== 'reserve_ai_quota') return { data: null, error: { message: `Unknown rpc ${fn}` } };
+      const err = options.rpcError ?? options.tableErrors?.ai_usage_logs;
+      if (err) return { data: null, error: err };
+
+      const tenantId = String(params?.p_tenant_id ?? '');
+      const logs = (tables.ai_usage_logs ?? []).filter(r => r.tenant_id === tenantId) as unknown as AiUsageLogSummaryRow[];
+      const summary = summarizeAiUsageRows(logs, options.now ?? new Date());
+      const res = evaluateStrictTenantAiGuardrails({
+        dailyTokenLimit: params?.p_daily_token_limit as number | null | undefined,
+        monthlyBudgetUsd: params?.p_monthly_budget_usd as number | null | undefined,
+        tokensUsedToday: summary.tokensUsedToday,
+        costUsdThisMonth: summary.costUsdThisMonth,
+        requestsLastMinute: summary.requestsLastMinute,
+        requestsToday: summary.requestsToday,
+        rpmLimit: params?.p_rpm_limit as number | null | undefined,
+        rpdLimit: params?.p_rpd_limit as number | null | undefined,
+      });
+      return {
+        data: res.allowed
+          ? {
+              allowed: true,
+              remaining_budget_usd: res.remainingBudgetUsd,
+              remaining_daily_tokens: res.remainingDailyTokens,
+              tokens_used_today: summary.tokensUsedToday,
+              cost_usd_this_month: summary.costUsdThisMonth,
+            }
+          : {
+              allowed: false,
+              reason: res.reason,
+              message: res.message,
+              tokens_used_today: summary.tokensUsedToday,
+              cost_usd_this_month: summary.costUsdThisMonth,
+            },
+        error: null,
+      };
+    };
+  }
+
+  // deno-lint-ignore no-explicit-any
+  return client as any;
 }
 
 describe('verifyWhatsappSignature', () => {
@@ -807,6 +887,7 @@ describe('loadTenantAiAndBudget', () => {
       timestamp: '2026-08-25T14:59:30Z',
     }));
     const supabaseRpm = createWebhookTestSupabase({
+      now,
       seed: {
         ai_provider_configs: [{ tenant_id: 't1', is_active: true, is_default: true, daily_token_limit: null, monthly_budget_usd: null }],
         ai_usage_logs: rpmRows,
@@ -817,6 +898,7 @@ describe('loadTenantAiAndBudget', () => {
     if (!rpmRes.budget.allowed) expect(rpmRes.budget.reason).toBe('rpm_limit');
 
     const supabaseTokens = createWebhookTestSupabase({
+      now,
       seed: {
         ai_usage_logs: [
           {
@@ -832,5 +914,289 @@ describe('loadTenantAiAndBudget', () => {
     const tokRes = await loadTenantAiAndBudget(supabaseTokens, 't1', now);
     expect(tokRes.budget.allowed).toBe(false);
     if (!tokRes.budget.allowed) expect(tokRes.budget.reason).toBe('daily_token_limit');
+  });
+
+  it('checkTenantAiQuotaAtomic falha fechado (503) em erro de RPC e faz fallback legado sem .rpc', async () => {
+    const rpcErrSupabase = createWebhookTestSupabase({ rpcError: { message: 'rpc timeout' } });
+    const errRes = await checkTenantAiQuotaAtomic(rpcErrSupabase, { tenantId: 't1' });
+    expect(errRes).toMatchObject({ allowed: false, reason: 'quota_check_unavailable', httpStatus: 503 });
+
+    const now = new Date('2026-08-25T15:00:00Z');
+    const legacySupabase = createWebhookTestSupabase({
+      disableRpc: true,
+      seed: {
+        ai_usage_logs: [
+          {
+            tenant_id: 't1',
+            tokens_input: DEFAULT_TENANT_DAILY_TOKEN_LIMIT,
+            tokens_output: 0,
+            estimated_cost_usd: 0.2,
+            timestamp: '2026-08-25T10:00:00Z',
+          },
+        ],
+      },
+    });
+    const legacyRes = await checkTenantAiQuotaAtomic(legacySupabase, { tenantId: 't1' }, now);
+    expect(legacyRes).toMatchObject({ allowed: false, reason: 'daily_token_limit', httpStatus: 429 });
+  });
+});
+
+describe('whatsapp-webhook — OTP START, verificação, shared platform routing e checkQuota fail-closed', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubEnv('GEMINI_API_KEY', 'test-gemini-key');
+    vi.stubGlobal('Deno', { env: { get: (key: string) => process.env[key] } });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it('START ABC123 verifica telefone, limpa whatsapp_verification_code e responde sem chamar Gemini', async () => {
+    const supabase = createWebhookTestSupabase({
+      seed: {
+        participants: [
+          {
+            id: 'p-otp',
+            trip_id: 'trip1',
+            full_name: 'Maria Clara',
+            nickname: 'Mari',
+            is_minor: false,
+            height_cm: 168,
+            whatsapp_phone: null,
+            whatsapp_opt_in: false,
+            whatsapp_verified_at: null,
+            whatsapp_verification_code: 'ABC123',
+            can_manage_itinerary: false,
+            can_manage_budget: false,
+          },
+        ],
+      },
+    });
+
+    const results = await processMessages(supabase, [
+      { kind: 'text', waMessageId: 'wamid.otp1', from: '+55 (11) 98765-4321', text: 'START abc123', phoneNumberId: 'pn1' },
+    ]);
+
+    expect(results['wamid.otp1']).toBe('otp_activated');
+    expect(chatWithTools).not.toHaveBeenCalled();
+    expect(sendTextMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: '+55 (11) 98765-4321',
+        text: expect.stringContaining('NOGÁRIA USA 2026'),
+      }),
+    );
+
+    const updated = supabase.tables.participants[0];
+    expect(updated.whatsapp_phone).toBe('5511987654321');
+    expect(updated.whatsapp_opt_in).toBe(true);
+    expect(typeof updated.whatsapp_verified_at).toBe('string');
+    expect(updated.whatsapp_verification_code).toBeNull();
+    expect(supabase.tables.whatsapp_sessions).toEqual([
+      expect.objectContaining({
+        platform_phone_number_id: 'pn1',
+        sender_phone: '5511987654321',
+        active_tenant_id: 't1',
+        active_trip_id: 'trip1',
+      }),
+    ]);
+
+    const invalid = await processMessages(supabase, [
+      { kind: 'text', waMessageId: 'wamid.otp2', from: '5511987654321', text: 'ativar NOPE99', phoneNumberId: 'pn1' },
+    ]);
+    expect(invalid['wamid.otp2']).toBe('otp_invalid');
+    expect(chatWithTools).not.toHaveBeenCalled();
+  });
+
+  it('bloqueia participante não verificado (whatsapp_verified_at null ou whatsapp_opt_in false) sem chamar Gemini', async () => {
+    const supabase = createWebhookTestSupabase({
+      seed: {
+        participants: [
+          {
+            id: 'p-unverified',
+            trip_id: 'trip1',
+            full_name: 'Carlos',
+            nickname: 'Carlos',
+            is_minor: false,
+            height_cm: 175,
+            whatsapp_phone: '5511977770001',
+            whatsapp_opt_in: true,
+            whatsapp_verified_at: null,
+            can_manage_itinerary: false,
+            can_manage_budget: false,
+          },
+          {
+            id: 'p-opted-out',
+            trip_id: 'trip1',
+            full_name: 'Ana',
+            nickname: 'Ana',
+            is_minor: false,
+            height_cm: 165,
+            whatsapp_phone: '5511977770002',
+            whatsapp_opt_in: false,
+            whatsapp_verified_at: '2026-01-01T00:00:00Z',
+            can_manage_itinerary: false,
+            can_manage_budget: false,
+          },
+        ],
+      },
+    });
+
+    const results = await processMessages(supabase, [
+      { kind: 'text', waMessageId: 'wamid.unv', from: '5511977770001', text: 'Qual o roteiro?', phoneNumberId: 'pn1' },
+      { kind: 'text', waMessageId: 'wamid.optout', from: '5511977770002', text: 'Qual o roteiro?', phoneNumberId: 'pn1' },
+    ]);
+
+    expect(results).toEqual({
+      'wamid.unv': 'ignored:unregistered-sender',
+      'wamid.optout': 'ignored:unregistered-sender',
+    });
+    expect(chatWithTools).not.toHaveBeenCalled();
+    expect(sendTextMessage).not.toHaveBeenCalled();
+  });
+
+  it('roteia plataforma compartilhada entre 2 tenants e troca viagem ativa com /viagem 2', async () => {
+    vi.mocked(chatWithTools).mockResolvedValue({
+      text: 'Roteiro de Tóquio confirmado!',
+      usage: { tokensIn: 50, tokensOut: 20, toolRounds: 0, toolsCalled: [] },
+    });
+
+    const supabase = createWebhookTestSupabase({
+      seed: {
+        whatsapp_configs: [
+          {
+            tenant_id: 't1',
+            phone_number_id: 'platform-pn',
+            routing_mode: 'shared_platform',
+            timezone: 'America/New_York',
+            enabled: true,
+            monthly_message_quota: null,
+            admin_alert_phone: null,
+            tenants: { plan: 'pro' },
+          },
+          {
+            tenant_id: 't2',
+            phone_number_id: 'platform-pn',
+            routing_mode: 'shared_platform',
+            timezone: 'Asia/Tokyo',
+            enabled: true,
+            monthly_message_quota: null,
+            admin_alert_phone: null,
+            tenants: { plan: 'pro' },
+          },
+        ],
+        trips: [
+          {
+            id: 'trip1',
+            tenant_id: 't1',
+            title: 'Orlando Família',
+            destination_main: 'Orlando',
+            start_date: '2020-01-01',
+            end_date: '2030-12-31',
+            currency_base: 'USD',
+            status: 'in_progress',
+          },
+          {
+            id: 'trip2',
+            tenant_id: 't2',
+            title: 'Japão 2027',
+            destination_main: 'Tóquio',
+            start_date: '2020-01-01',
+            end_date: '2030-12-31',
+            currency_base: 'JPY',
+            status: 'in_progress',
+          },
+        ],
+        participants: [
+          {
+            id: 'p1-t1',
+            trip_id: 'trip1',
+            full_name: 'Pedro',
+            nickname: 'Pedro',
+            is_minor: false,
+            height_cm: 180,
+            whatsapp_phone: '5511999990001',
+            whatsapp_opt_in: true,
+            whatsapp_verified_at: '2026-01-01T00:00:00Z',
+            can_manage_itinerary: true,
+            can_manage_budget: true,
+          },
+          {
+            id: 'p1-t2',
+            trip_id: 'trip2',
+            full_name: 'Pedro',
+            nickname: 'Pedro',
+            is_minor: false,
+            height_cm: 180,
+            whatsapp_phone: '5511999990001',
+            whatsapp_opt_in: true,
+            whatsapp_verified_at: '2026-01-01T00:00:00Z',
+            can_manage_itinerary: true,
+            can_manage_budget: true,
+          },
+        ],
+      },
+    });
+
+    const listRes = await processMessages(supabase, [
+      { kind: 'text', waMessageId: 'wamid.v0', from: '5511999990001', text: '/viagem', phoneNumberId: 'platform-pn' },
+    ]);
+    expect(listRes['wamid.v0']).toBe('replied:trip-list');
+    expect(sendTextMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        text: expect.stringContaining('2. *Japão 2027*'),
+      }),
+    );
+
+    const switchRes = await processMessages(supabase, [
+      { kind: 'text', waMessageId: 'wamid.v2', from: '5511999990001', text: '/viagem 2', phoneNumberId: 'platform-pn' },
+    ]);
+    expect(switchRes['wamid.v2']).toBe('replied:trip-switched');
+    expect(supabase.tables.whatsapp_sessions).toEqual([
+      expect.objectContaining({
+        platform_phone_number_id: 'platform-pn',
+        sender_phone: '5511999990001',
+        active_tenant_id: 't2',
+        active_trip_id: 'trip2',
+      }),
+    ]);
+
+    const chatRes = await processMessages(supabase, [
+      { kind: 'text', waMessageId: 'wamid.chat2', from: '5511999990001', text: 'Qual o roteiro de hoje?', phoneNumberId: 'platform-pn' },
+    ]);
+    expect(chatRes['wamid.chat2']).toBe('replied');
+    expect(chatWithTools).toHaveBeenCalledWith(
+      expect.objectContaining({
+        systemPrompt: expect.stringContaining('Japão 2027'),
+      }),
+    );
+  });
+
+  it('checkQuota falha fechado quando a consulta em whatsapp_messages retorna erro', async () => {
+    const supabase = createWebhookTestSupabase({
+      tableErrors: { whatsapp_messages: { message: 'connection lost' } },
+    });
+
+    const res = await checkQuota(
+      supabase,
+      {
+        tenant_id: 't1',
+        timezone: 'America/New_York',
+        monthly_message_quota: 50,
+        admin_alert_phone: null,
+        tenants: { plan: 'free' },
+      },
+      { from: '5511999990001' },
+      new Date('2026-08-25T15:00:00Z'),
+    );
+
+    expect(res).toEqual({
+      kind: 'exceeded',
+      allowed: false,
+      used: 50,
+      quota: 50,
+      checkFailed: true,
+    });
   });
 });

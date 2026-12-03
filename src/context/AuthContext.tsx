@@ -3,6 +3,11 @@ import type { Session } from '@supabase/supabase-js';
 import { supabase } from '../services/supabaseClient';
 import type { Profile, Tenant, UserRole } from '../types/database.types';
 import { LEGAL_VERSION } from '../features/legal/legalTexts';
+import {
+  acceptTenantInvite,
+  captureInviteFromUrl,
+  clearPendingInviteToken,
+} from '../data/useInviteActions';
 
 // Must match TripContext.tsx's STORAGE_KEY. Not imported directly to avoid a
 // circular dependency (TripContext.tsx already imports useAuth from this file).
@@ -23,6 +28,7 @@ interface AuthContextType {
   activeTenantId: string | null;
   activeTenant: Tenant | null;
   activeRole: UserRole | null;
+  canWrite: boolean;
   setActiveTenantId: (id: string) => void;
   signUpWithPassword: (email: string, password: string) => Promise<{ error: string | null; needsEmailConfirmation: boolean }>;
   signInWithPassword: (email: string, password: string) => Promise<{ error: string | null }>;
@@ -30,6 +36,7 @@ interface AuthContextType {
   signInWithGoogle: () => Promise<{ error: string | null }>;
   signOut: () => Promise<{ error: string | null }>;
   createTenant: (name: string) => Promise<{ error: string | null }>;
+  refreshMemberships: () => Promise<void>;
   /** Registra o aceite da versão atual dos termos/política em profiles (LGPD). */
   acceptTerms: () => Promise<{ error: string | null }>;
   /** true quando o usuário ainda não aceitou a LEGAL_VERSION vigente. */
@@ -118,14 +125,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
         break;
       }
+
+      let preferredTenantId: string | null = null;
+      const pendingInvite = captureInviteFromUrl();
+      if (pendingInvite && membershipsResult.data.length > 0 && !combinedError) {
+        const accepted = await acceptTenantInvite(pendingInvite);
+        clearPendingInviteToken();
+        if (accepted.ok) {
+          preferredTenantId = accepted.tenantId;
+          const refreshed = await fetchTenantMemberships(userId);
+          if (!refreshed.error) membershipsResult = refreshed;
+        }
+      }
+
       if (combinedError) setLoadError(combinedError);
       setProfile(profileResult.data);
       setTenantMemberships(membershipsResult.data);
-      setActiveTenantId(prev =>
-        prev && membershipsResult.data.some(m => m.tenant.id === prev)
+      setActiveTenantId(prev => {
+        if (preferredTenantId && membershipsResult.data.some(m => m.tenant.id === preferredTenantId)) {
+          return preferredTenantId;
+        }
+        return prev && membershipsResult.data.some(m => m.tenant.id === prev)
           ? prev
-          : (membershipsResult.data[0]?.tenant.id ?? null)
-      );
+          : (membershipsResult.data[0]?.tenant.id ?? null);
+      });
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Erro ao carregar dados do usuário.');
     } finally {
@@ -175,8 +198,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [loadUserData]);
 
-  const retryLoadUserData = async () => {
+  useEffect(() => {
+    captureInviteFromUrl();
+  }, []);
+
+  const refreshMemberships = useCallback(async () => {
     if (session) await loadUserData(session.user.id);
+  }, [session, loadUserData]);
+
+  const retryLoadUserData = async () => {
+    await refreshMemberships();
   };
 
   const signUpWithPassword = async (email: string, password: string) => {
@@ -196,9 +227,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const signInWithGoogle = async () => {
+    const pendingInvite = captureInviteFromUrl();
+    const redirectTo = pendingInvite
+      ? `${window.location.origin}?invite=${encodeURIComponent(pendingInvite)}`
+      : window.location.origin;
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
-      options: { redirectTo: window.location.origin }
+      options: { redirectTo }
     });
     return { error: error ? error.message : null };
   };
@@ -242,6 +277,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const activeTenant = tenantMemberships.find(m => m.tenant.id === activeTenantId)?.tenant ?? null;
   const activeRole = tenantMemberships.find(m => m.tenant.id === activeTenantId)?.role ?? null;
+  const canWrite = activeRole !== null && activeRole !== 'viewer';
 
   return (
     <AuthContext.Provider
@@ -255,6 +291,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         activeTenantId,
         activeTenant,
         activeRole,
+        canWrite,
         setActiveTenantId,
         signUpWithPassword,
         signInWithPassword,
@@ -262,6 +299,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         signInWithGoogle,
         signOut,
         createTenant,
+        refreshMemberships,
         acceptTerms,
         needsTermsAcceptance,
         retryLoadUserData

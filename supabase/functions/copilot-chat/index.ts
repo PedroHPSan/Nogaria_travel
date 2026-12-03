@@ -7,10 +7,11 @@ import { createClient } from 'jsr:@supabase/supabase-js@2';
 import { buildCorsHeaders, jsonWithCors, mapSafeAiErrorToResponse } from '../_shared/cors.ts';
 import { resolveGeminiModel } from '../_shared/gemini.ts';
 import {
+  DEFAULT_AI_RPD_LIMIT,
+  DEFAULT_AI_RPM_LIMIT,
   chatWithConfiguredProvider,
+  checkTenantAiQuotaAtomic,
   estimateCostUsd,
-  evaluateStrictTenantAiGuardrails,
-  summarizeAiUsageRows,
 } from '../_shared/aiProvider.ts';
 import { evaluateUserMessageSecurity, sanitizeChatHistory } from '../_shared/aiSecurityGuard.ts';
 import { createToolExecutor, TOOL_DECLARATIONS } from '../_shared/tripTools.ts';
@@ -165,9 +166,8 @@ Deno.serve(async request => {
     }
 
     const now = new Date();
-    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
 
-    const [participantsRes, whatsappConfigRes, aiConfigRes, usageLogsRes] = await Promise.all([
+    const [participantsRes, whatsappConfigRes, aiConfigRes] = await Promise.all([
       supabase
         .from('participants')
         .select('id, full_name, nickname, is_minor, height_cm, whatsapp_phone')
@@ -181,28 +181,21 @@ Deno.serve(async request => {
         .order('is_default', { ascending: false })
         .limit(1)
         .maybeSingle(),
-      supabase
-        .from('ai_usage_logs')
-        .select('tokens_input, tokens_output, estimated_cost_usd, timestamp')
-        .eq('tenant_id', trip.tenant_id)
-        .gte('timestamp', monthStart),
     ]);
 
-    if (usageLogsRes.error) {
-      console.error(`[copilot-chat] Falha ao consultar ai_usage_logs: ${usageLogsRes.error.message}`);
-      return jsonWithCors({ error: 'Não foi possível verificar a quota de IA no momento.' }, corsHeaders, 503);
-    }
-    const usageSummary = summarizeAiUsageRows(usageLogsRes.data ?? [], now);
-    const budget = evaluateStrictTenantAiGuardrails({
+    const budget = await checkTenantAiQuotaAtomic(supabase, {
+      tenantId: trip.tenant_id,
+      rpmLimit: DEFAULT_AI_RPM_LIMIT,
+      rpdLimit: DEFAULT_AI_RPD_LIMIT,
       dailyTokenLimit: aiConfigRes.data?.daily_token_limit,
       monthlyBudgetUsd: aiConfigRes.data?.monthly_budget_usd,
-      tokensUsedToday: usageSummary.tokensUsedToday,
-      costUsdThisMonth: usageSummary.costUsdThisMonth,
-      requestsLastMinute: usageSummary.requestsLastMinute,
-      requestsToday: usageSummary.requestsToday,
-    });
+    }, now);
     if (!budget.allowed) {
-      return jsonWithCors({ error: budget.message, code: budget.reason }, corsHeaders, 429);
+      return jsonWithCors(
+        budget.httpStatus === 503 ? { error: budget.message } : { error: budget.message, code: budget.reason },
+        corsHeaders,
+        budget.httpStatus,
+      );
     }
 
     const participants = (participantsRes.data ?? []) as ParticipantRow[];

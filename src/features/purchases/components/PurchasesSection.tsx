@@ -1,5 +1,6 @@
 import React from 'react';
 import { ShoppingBag, Plus, SlidersHorizontal, Search } from 'lucide-react';
+import { useAuth } from '../../../context/AuthContext';
 import { FreeTierBadge } from '../../../components/common/FreeTierBadge';
 import { EmptyState } from '../../../components/ui/EmptyState';
 import { PurchaseDecisionCard } from '../PurchaseDecisionCard';
@@ -32,6 +33,8 @@ export const PurchasesSection: React.FC<PurchasesSectionProps> = ({
   onOpenModal,
   cardActions,
 }) => {
+  const { activeRole } = useAuth();
+  const canWrite = activeRole !== null && activeRole !== 'viewer';
   const { items, decisions, quotes, participants, totalFormatted } = purchasesData;
 
   return (
@@ -41,6 +44,11 @@ export const PurchasesSection: React.FC<PurchasesSectionProps> = ({
           <div className="flex items-center gap-2.5">
             <h3 className="text-sm font-bold text-ink-100">Lista de Desejos & Produtos Planejados</h3>
             <FreeTierBadge />
+            {!canWrite && (
+              <span className="px-2.5 py-0.5 rounded-full bg-ink-800 border border-ink-700 text-ink-400 text-[11px] font-semibold">
+                Modo leitura
+              </span>
+            )}
           </div>
           <span className="text-xs text-accent-400 font-semibold">Total Estimado: {totalFormatted}</span>
         </div>
@@ -54,22 +62,26 @@ export const PurchasesSection: React.FC<PurchasesSectionProps> = ({
             <Search className="w-3.5 h-3.5 text-accent-400" />
             Radar de Lojas
           </button>
-          <button
-            type="button"
-            onClick={() => onOpenModal('assumptions')}
-            className="px-3.5 py-2 rounded-xl bg-ink-800 hover:bg-ink-700 text-ink-200 font-bold text-xs transition flex items-center gap-1.5"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            Parâmetros
-          </button>
-          <button
-            type="button"
-            onClick={() => onOpenModal('add')}
-            className="px-4 py-2 rounded-xl bg-accent-600 hover:bg-accent-500 text-white font-bold text-xs shadow-lg shadow-accent-600/30 transition flex items-center gap-1.5"
-          >
-            <Plus className="w-4 h-4" />
-            Nova Compra
-          </button>
+          {canWrite && (
+            <>
+              <button
+                type="button"
+                onClick={() => onOpenModal('assumptions')}
+                className="px-3.5 py-2 rounded-xl bg-ink-800 hover:bg-ink-700 text-ink-200 font-bold text-xs transition flex items-center gap-1.5"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                Parâmetros
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenModal('add')}
+                className="px-4 py-2 rounded-xl bg-accent-600 hover:bg-accent-500 text-white font-bold text-xs shadow-lg shadow-accent-600/30 transition flex items-center gap-1.5"
+              >
+                <Plus className="w-4 h-4" />
+                Nova Compra
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -92,11 +104,11 @@ export const PurchasesSection: React.FC<PurchasesSectionProps> = ({
               item={p}
               decision={decision}
               quotes={quotes}
-              onEdit={cardActions.onEdit}
-              onDelete={cardActions.onDelete}
-              onResearch={cardActions.onResearch}
-              onAiResearch={cardActions.onAiResearch}
-              onMarkBought={cardActions.onMarkBought}
+              onEdit={canWrite ? cardActions.onEdit : () => {}}
+              onDelete={canWrite ? cardActions.onDelete : () => {}}
+              onResearch={canWrite ? cardActions.onResearch : () => {}}
+              onAiResearch={canWrite ? cardActions.onAiResearch : () => {}}
+              onMarkBought={canWrite ? cardActions.onMarkBought : () => {}}
             />
           );
         })}

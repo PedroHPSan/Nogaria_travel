@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useAuth } from '../../context/AuthContext';
 import { useTrip } from '../../context/TripContext';
 import { DocumentModal } from '../../components/modals/DocumentModal';
 import { ViewHeader } from '../../components/ui/ViewHeader';
@@ -14,6 +15,8 @@ import {
 
 
 export const DocumentsView: React.FC = () => {
+  const { activeRole } = useAuth();
+  const canWrite = activeRole !== null && activeRole !== 'viewer';
   const { activeTrip, participants, documents, addDocument, deleteDocument } = useTrip();
 
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -47,16 +50,23 @@ export const DocumentsView: React.FC = () => {
   return (
     <div className="space-y-6 pb-20">
       <ViewHeader
-        title="Documentos, Vouchers & Leitura Inteligente IA"
-        subtitle="Centralize arquivos de voo, reservas de hotel e seguro com extração automática via inteligência artificial (OCR)."
+        title="Documentos & Vouchers"
+        subtitle="Centralize bilhetes de voo, reservas de hotel, ingressos e seguros no cofre privado da viagem."
         actions={
-          <button
-            onClick={() => setIsModalOpen(true)}
-            className="px-4 py-2 rounded-xl bg-info-600 hover:bg-info-500 text-white font-bold text-xs shadow-lg shadow-info-600/30 transition flex items-center gap-1.5 self-start sm:self-auto"
-          >
-            <Plus className="w-4 h-4" />
-            Anexar Documento
-          </button>
+          canWrite ? (
+            <button
+              type="button"
+              onClick={() => setIsModalOpen(true)}
+              className="px-4 py-2 rounded-xl bg-info-600 hover:bg-info-500 text-white font-bold text-xs shadow-lg shadow-info-600/30 transition flex items-center gap-1.5 self-start sm:self-auto"
+            >
+              <Plus className="w-4 h-4" />
+              Anexar Documento
+            </button>
+          ) : (
+            <span className="px-2.5 py-1 rounded-full bg-ink-800 border border-ink-700 text-ink-400 text-[11px] font-semibold">
+              Modo leitura
+            </span>
+          )
         }
       />
 
@@ -116,15 +126,18 @@ export const DocumentsView: React.FC = () => {
                   </div>
                 </div>
 
-                <button
-                  onClick={() => {
-                    if (confirm(`Deseja excluir "${doc.title}"?`)) deleteDocument(doc.id);
-                  }}
-                  className="p-1.5 rounded-lg bg-danger-500/10 text-danger-400 hover:bg-danger-500/20 transition"
-                  title="Excluir Documento"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                {canWrite && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (confirm(`Deseja excluir "${doc.title}"?`)) deleteDocument(doc.id);
+                    }}
+                    className="p-1.5 rounded-lg bg-danger-500/10 text-danger-400 hover:bg-danger-500/20 transition"
+                    title="Excluir Documento"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
 
               {doc.notes && (
@@ -155,9 +168,11 @@ export const DocumentsView: React.FC = () => {
       </div>
 
       <DocumentModal
-        isOpen={isModalOpen}
+        isOpen={canWrite && isModalOpen}
         onClose={() => setIsModalOpen(false)}
-        onSave={docData => addDocument(docData)}
+        onSave={docData => {
+          if (canWrite) addDocument(docData);
+        }}
         participants={participants}
         tripId={activeTrip.id}
       />

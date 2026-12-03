@@ -14,7 +14,7 @@ const json = (body: unknown, status = 200) =>
 
 interface ConfigRow {
   tenant_id: string;
-  phone_number_id: string;
+  phone_number_id: string | null;
 }
 
 /**
@@ -52,8 +52,15 @@ Deno.serve(async request => {
   const summary: Record<string, string> = {};
 
   for (const config of (configs ?? []) as ConfigRow[]) {
+    const phoneNumberId = config.phone_number_id || Deno.env.get('META_WA_PHONE_NUMBER_ID') || '';
+    if (!phoneNumberId) {
+      summary[config.tenant_id] = 'skipped:sem-phone-number-id';
+      console.log(`[trip-broadcasts] ${config.tenant_id}: ${summary[config.tenant_id]}`);
+      continue;
+    }
+
     try {
-      summary[config.tenant_id] = await processTenant(supabase, config, now, metaToken);
+      summary[config.tenant_id] = await processTenant(supabase, { ...config, phone_number_id: phoneNumberId }, now, metaToken);
     } catch (err) {
       console.error(`[trip-broadcasts] Falha no tenant ${config.tenant_id}:`, err);
       summary[config.tenant_id] = 'error';
@@ -64,9 +71,15 @@ Deno.serve(async request => {
   return json({ summary });
 });
 
+type VerifiedBroadcastParticipant = BroadcastParticipant & {
+  trip_id: string;
+  whatsapp_opt_in?: boolean | null;
+  whatsapp_verified_at?: string | null;
+};
+
 async function processTenant(
   supabase: SupabaseClient,
-  config: ConfigRow,
+  config: { tenant_id: string; phone_number_id: string },
   now: Date,
   metaToken: string,
 ): Promise<string> {
@@ -89,7 +102,7 @@ async function processTenant(
   const [participantsRes, deliveriesRes] = await Promise.all([
     supabase
       .from('participants')
-      .select('id, trip_id, full_name, nickname, is_minor, whatsapp_phone')
+      .select('id, trip_id, full_name, nickname, is_minor, whatsapp_phone, whatsapp_opt_in, whatsapp_verified_at')
       .in('trip_id', tripIds),
     supabase
       .from('trip_broadcast_deliveries')
@@ -100,7 +113,8 @@ async function processTenant(
   if (deliveriesRes.error) throw new Error(`Erro ao consultar entregas: ${deliveriesRes.error.message}`);
 
   const byTrip = new Map<string, BroadcastParticipant[]>();
-  for (const p of (participantsRes.data ?? []) as (BroadcastParticipant & { trip_id: string })[]) {
+  for (const p of (participantsRes.data ?? []) as VerifiedBroadcastParticipant[]) {
+    if (!p.whatsapp_phone || p.whatsapp_opt_in !== true || !p.whatsapp_verified_at) continue;
     byTrip.set(p.trip_id, [...(byTrip.get(p.trip_id) ?? []), p]);
   }
   const delivered = new Set((deliveriesRes.data ?? []).map(d => `${d.broadcast_id}:${d.participant_id}`));

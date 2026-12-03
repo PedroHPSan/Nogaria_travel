@@ -1,6 +1,6 @@
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 import { buildCorsHeaders, jsonWithCors, mapSafeAiErrorToResponse } from '../_shared/cors.ts';
-import { estimateCostUsd, evaluateStrictTenantAiGuardrails, summarizeAiUsageRows } from '../_shared/aiProvider.ts';
+import { checkTenantAiQuotaAtomic, estimateCostUsd } from '../_shared/aiProvider.ts';
 import { evaluateUserMessageSecurity } from '../_shared/aiSecurityGuard.ts';
 import { searchPrices } from './gemini.ts';
 import {
@@ -132,29 +132,15 @@ Deno.serve(async (request) => {
     const tenantId = trip.tenant_id;
 
     const now = new Date();
-    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
-
-    const [{ data: config }, { data: usage, error: usageErr }] = await Promise.all([
-      supabase
-        .from('ai_provider_configs')
-        .select('*')
-        .eq('tenant_id', tenantId)
-        .eq('provider', 'gemini')
-        .eq('is_active', true)
-        .order('is_default', { ascending: false })
-        .limit(1)
-        .maybeSingle(),
-      supabase
-        .from('ai_usage_logs')
-        .select('tokens_input, tokens_output, estimated_cost_usd, timestamp')
-        .eq('tenant_id', tenantId)
-        .gte('timestamp', monthStart),
-    ]);
-
-    if (usageErr) {
-      console.error(`[price-research] Falha ao consultar ai_usage_logs (tenant ${tenantId}): ${usageErr.message}`);
-      return jsonWithCors({ error: 'Não foi possível verificar a quota de IA no momento.' }, corsHeaders, 503);
-    }
+    const { data: config } = await supabase
+      .from('ai_provider_configs')
+      .select('*')
+      .eq('tenant_id', tenantId)
+      .eq('provider', 'gemini')
+      .eq('is_active', true)
+      .order('is_default', { ascending: false })
+      .limit(1)
+      .maybeSingle();
 
     // ALLOWLIST, não blocklist (alinhado com _shared/gemini.ts::resolveGeminiModel):
     // model_name é texto livre na UI, e qualquer coisa fora do único modelo que
@@ -166,19 +152,19 @@ Deno.serve(async (request) => {
     }
     const modelTemperature = Number(config?.temperature ?? 0.2);
 
-    const usageSummary = summarizeAiUsageRows(usage ?? [], now);
-    const guardrail = evaluateStrictTenantAiGuardrails({
-      dailyTokenLimit: (config?.daily_token_limit as number | string | null | undefined) ?? DEFAULT_FREE_TIER_DAILY_TOKENS,
-      monthlyBudgetUsd: config?.monthly_budget_usd as number | string | null | undefined,
-      tokensUsedToday: usageSummary.tokensUsedToday,
-      costUsdThisMonth: usageSummary.costUsdThisMonth,
-      requestsLastMinute: usageSummary.requestsLastMinute,
-      requestsToday: usageSummary.requestsToday,
+    const guardrail = await checkTenantAiQuotaAtomic(supabase, {
+      tenantId,
       rpmLimit: DEFAULT_FREE_TIER_RPM_LIMIT,
       rpdLimit: DEFAULT_FREE_TIER_DAILY_REQUESTS,
-    });
+      dailyTokenLimit: (config?.daily_token_limit as number | string | null | undefined) ?? DEFAULT_FREE_TIER_DAILY_TOKENS,
+      monthlyBudgetUsd: config?.monthly_budget_usd as number | string | null | undefined,
+    }, now);
     if (!guardrail.allowed) {
-      return jsonWithCors({ error: guardrail.message, code: guardrail.reason }, corsHeaders, 429);
+      return jsonWithCors(
+        guardrail.httpStatus === 503 ? { error: guardrail.message } : { error: guardrail.message, code: guardrail.reason },
+        corsHeaders,
+        guardrail.httpStatus,
+      );
     }
 
     const apiKey = Deno.env.get('GEMINI_API_KEY');

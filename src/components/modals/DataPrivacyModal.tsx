@@ -3,6 +3,7 @@ import { BaseModal } from './BaseModal';
 import { LegalModal } from './LegalModal';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../services/supabaseClient';
+import { purgeTenantStorageObjects } from '../../services/storageService';
 import { Trash2, FileText } from 'lucide-react';
 
 interface DataPrivacyModalProps {
@@ -29,6 +30,7 @@ export const DataPrivacyModal: React.FC<DataPrivacyModalProps> = ({ isOpen, onCl
     if (!activeTenant || !canDelete) return;
     setDeleting(true);
     setError(null);
+    await purgeTenantStorageObjects(activeTenant.id);
     const { error: rpcError } = await supabase.rpc('delete_tenant', { p_tenant_id: activeTenant.id });
     setDeleting(false);
     if (rpcError) {

@@ -1,8 +1,15 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { BaseModal } from './BaseModal';
-import { supabase } from '../../services/supabaseClient';
 import { useAuth } from '../../context/AuthContext';
-import { UserPlus, Clock, Trash2 } from 'lucide-react';
+import {
+  createTenantInvite,
+  deleteTenantInvite,
+  fetchPendingTenantInvites,
+  fetchTenantMembers,
+  type PendingTenantInvite,
+  type TeamMember,
+} from '../../data/useInviteActions';
+import { UserPlus, Clock, Trash2, Copy, Check } from 'lucide-react';
 import type { UserRole } from '../../types/database.types';
 
 interface TeamModalProps {
@@ -10,65 +17,49 @@ interface TeamModalProps {
   onClose: () => void;
 }
 
-interface MemberRow {
-  user_id: string;
-  role: UserRole;
-  profiles: { full_name: string; email: string } | null;
-}
-
-interface InviteRow {
-  id: string;
-  email: string;
-  role: UserRole;
-  created_at: string;
-}
-
 const ROLE_OPTIONS: UserRole[] = ['admin', 'organizer', 'participant', 'viewer', 'developer'];
+
+function formatExpiration(expiresAt?: string | null): string | null {
+  if (!expiresAt) return null;
+  const parsed = new Date(expiresAt);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return `Expira em ${parsed.toLocaleDateString('pt-BR')}`;
+}
 
 export const TeamModal: React.FC<TeamModalProps> = ({ isOpen, onClose }) => {
   const { activeTenantId, activeRole } = useAuth();
-  const [members, setMembers] = useState<MemberRow[]>([]);
-  const [invites, setInvites] = useState<InviteRow[]>([]);
+  const [members, setMembers] = useState<TeamMember[]>([]);
+  const [invites, setInvites] = useState<PendingTenantInvite[]>([]);
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<UserRole>('participant');
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [copiedInviteId, setCopiedInviteId] = useState<string | null>(null);
 
   const isAdmin = activeRole === 'admin';
 
   const loadTeamData = useCallback(async () => {
     if (!activeTenantId) return;
-
     setError(null);
 
-    const { data: memberData, error: memberError } = await supabase
-      .from('memberships')
-      .select('user_id, role, profiles(full_name, email)')
-      .eq('tenant_id', activeTenantId)
-      .returns<MemberRow[]>();
-    if (memberError) {
-      setError('Não foi possível carregar os membros da equipe.');
+    const membersRes = await fetchTenantMembers(activeTenantId);
+    if (membersRes.error) {
+      setError(membersRes.error);
     } else {
-      setMembers(memberData ?? []);
+      setMembers(membersRes.data);
     }
 
-    if (isAdmin) {
-      const { data: inviteData, error: inviteError } = await supabase
-        .from('tenant_invites')
-        .select('id, email, role, created_at')
-        .eq('tenant_id', activeTenantId)
-        .is('accepted_at', null)
-        .returns<InviteRow[]>();
-      if (inviteError) {
-        setError('Não foi possível carregar os convites pendentes.');
-      } else {
-        setInvites(inviteData ?? []);
-      }
+    if (!isAdmin) return;
+    const invitesRes = await fetchPendingTenantInvites(activeTenantId);
+    if (invitesRes.error) {
+      setError(invitesRes.error);
+    } else {
+      setInvites(invitesRes.data);
     }
   }, [activeTenantId, isAdmin]);
 
   useEffect(() => {
-    if (isOpen) loadTeamData();
+    if (isOpen) void loadTeamData();
   }, [isOpen, loadTeamData]);
 
   const handleInvite = async (e: React.FormEvent) => {
@@ -77,19 +68,11 @@ export const TeamModal: React.FC<TeamModalProps> = ({ isOpen, onClose }) => {
 
     setError(null);
     setIsSubmitting(true);
-    const { error: insertError } = await supabase.from('tenant_invites').insert({
-      tenant_id: activeTenantId,
-      email: inviteEmail.trim().toLowerCase(),
-      role: inviteRole
-    });
+    const { error: insertError } = await createTenantInvite(activeTenantId, inviteEmail, inviteRole);
     setIsSubmitting(false);
 
     if (insertError) {
-      if (insertError.code === '23505') {
-        setError('Essa pessoa já faz parte da equipe ou já foi convidada.');
-      } else {
-        setError(insertError.message);
-      }
+      setError(insertError);
       return;
     }
 
@@ -99,14 +82,23 @@ export const TeamModal: React.FC<TeamModalProps> = ({ isOpen, onClose }) => {
 
   const handleCancelInvite = async (inviteId: string) => {
     setError(null);
-    const { error: deleteError } = await supabase.from('tenant_invites').delete().eq('id', inviteId);
-
+    const { error: deleteError } = await deleteTenantInvite(inviteId);
     if (deleteError) {
-      setError(deleteError.message);
+      setError(deleteError);
       return;
     }
-
     await loadTeamData();
+  };
+
+  const handleCopyInviteLink = async (invite: PendingTenantInvite) => {
+    const link = `${window.location.origin}?invite=${invite.invite_token}`;
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopiedInviteId(invite.id);
+      setTimeout(() => setCopiedInviteId(prev => (prev === invite.id ? null : prev)), 2000);
+    } catch {
+      setError('Não foi possível copiar o link de convite.');
+    }
   };
 
   return (
@@ -138,22 +130,40 @@ export const TeamModal: React.FC<TeamModalProps> = ({ isOpen, onClose }) => {
             <h4 className="text-ink-300 font-semibold flex items-center gap-1.5">
               <Clock className="w-3.5 h-3.5" /> Convites Pendentes
             </h4>
-            {invites.map(inv => (
-              <div key={inv.id} className="flex items-center justify-between px-3 py-2 rounded-xl bg-ink-900/60 border border-ink-800">
-                <div>
-                  <div className="text-ink-100 font-semibold">{inv.email}</div>
-                  <div className="text-ink-400">Papel: {inv.role}</div>
+            {invites.map(inv => {
+              const expLabel = formatExpiration(inv.expires_at);
+              const copied = copiedInviteId === inv.id;
+              return (
+                <div key={inv.id} className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-ink-900/60 border border-ink-800">
+                  <div className="min-w-0">
+                    <div className="text-ink-100 font-semibold truncate">{inv.email}</div>
+                    <div className="text-ink-400">
+                      Papel: {inv.role}
+                      {expLabel ? ` • ${expLabel}` : ''}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyInviteLink(inv)}
+                      className="px-2.5 py-1.5 rounded-lg bg-info-500/10 text-info-300 hover:bg-info-500/20 transition flex items-center gap-1 text-[11px] font-semibold"
+                      title="Copiar link de convite"
+                    >
+                      {copied ? <Check className="w-3.5 h-3.5 text-success-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copied ? 'Copiado!' : 'Copiar link'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleCancelInvite(inv.id)}
+                      className="p-1.5 rounded-lg bg-danger-500/10 text-danger-400 hover:bg-danger-500/20 transition"
+                      title="Cancelar convite"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleCancelInvite(inv.id)}
-                  className="p-1.5 rounded-lg bg-danger-500/10 text-danger-400 hover:bg-danger-500/20 transition"
-                  title="Cancelar convite"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
 

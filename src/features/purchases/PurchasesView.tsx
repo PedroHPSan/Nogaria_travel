@@ -20,7 +20,8 @@ export const PurchasesView: React.FC = () => {
     deletePurchase, markPurchaseBought, luggages, addLuggage, updateLuggage, deleteLuggage,
     priceQuotes, addPriceQuote, assumptions, updateAssumptions, exchangeRate, setExchangeRate, formatAmount,
   } = useTrip();
-  const { session } = useAuth();
+  const { session, activeRole } = useAuth();
+  const canWrite = activeRole !== null && activeRole !== 'viewer';
 
   const [activeSubTab, setActiveSubTab] = useState<'purchases' | 'luggage'>('purchases');
   const [isPurchaseModalOpen, setIsPurchaseModalOpen] = useState(false);
@@ -47,9 +48,17 @@ export const PurchasesView: React.FC = () => {
   const assumptionsWithLiveRate = useMemo(() => ({ ...assumptions, usd_brl_rate: exchangeRate }), [assumptions, exchangeRate]);
 
   const handleOpenPurchaseModal = (modal: 'add' | 'assumptions' | 'radar') => {
-    if (modal === 'add') { setEditingPurchase(null); setIsPurchaseModalOpen(true); }
-    else if (modal === 'assumptions') setIsAssumptionsOpen(true);
-    else setIsStoreRadarOpen(true);
+    if (modal === 'radar') {
+      setIsStoreRadarOpen(true);
+      return;
+    }
+    if (!canWrite) return;
+    if (modal === 'add') {
+      setEditingPurchase(null);
+      setIsPurchaseModalOpen(true);
+    } else {
+      setIsAssumptionsOpen(true);
+    }
   };
 
   return (
@@ -80,54 +89,84 @@ export const PurchasesView: React.FC = () => {
           }}
           onOpenModal={handleOpenPurchaseModal}
           cardActions={{
-            onEdit: p => { setEditingPurchase(p); setIsPurchaseModalOpen(true); },
-            onDelete: deletePurchase,
-            onResearch: setQuoteItem,
-            onAiResearch: setResearchItem,
-            onMarkBought: markPurchaseBought,
+            onEdit: p => {
+              if (!canWrite) return;
+              setEditingPurchase(p);
+              setIsPurchaseModalOpen(true);
+            },
+            onDelete: id => {
+              if (canWrite) deletePurchase(id);
+            },
+            onResearch: item => {
+              if (canWrite) setQuoteItem(item);
+            },
+            onAiResearch: item => {
+              if (canWrite) setResearchItem(item);
+            },
+            onMarkBought: (id, actualPaidUsd) => {
+              if (canWrite) markPurchaseBought(id, actualPaidUsd);
+            },
           }}
         />
       ) : (
         <LuggageSection
           luggages={tripLuggages}
           participants={participants}
-          onAdd={() => { setEditingLuggage(null); setIsLuggageModalOpen(true); }}
-          onEdit={l => { setEditingLuggage(l); setIsLuggageModalOpen(true); }}
-          onDelete={deleteLuggage}
+          onAdd={() => {
+            if (!canWrite) return;
+            setEditingLuggage(null);
+            setIsLuggageModalOpen(true);
+          }}
+          onEdit={l => {
+            if (!canWrite) return;
+            setEditingLuggage(l);
+            setIsLuggageModalOpen(true);
+          }}
+          onDelete={id => {
+            if (canWrite) deleteLuggage(id);
+          }}
         />
       )}
 
       <PurchaseModal
-        isOpen={isPurchaseModalOpen}
+        isOpen={canWrite && isPurchaseModalOpen}
         onClose={() => setIsPurchaseModalOpen(false)}
-        onSave={pData => (editingPurchase ? updatePurchase(editingPurchase.id, pData) : addPurchase(pData))}
+        onSave={pData => {
+          if (!canWrite) return;
+          if (editingPurchase) updatePurchase(editingPurchase.id, pData);
+          else addPurchase(pData);
+        }}
         initialData={editingPurchase}
         participants={participants}
         tripId={activeTrip.id}
       />
       <LuggageModal
-        isOpen={isLuggageModalOpen}
+        isOpen={canWrite && isLuggageModalOpen}
         onClose={() => setIsLuggageModalOpen(false)}
-        onSave={lData => (editingLuggage ? updateLuggage(editingLuggage.id, lData) : addLuggage(lData))}
+        onSave={lData => {
+          if (!canWrite) return;
+          if (editingLuggage) updateLuggage(editingLuggage.id, lData);
+          else addLuggage(lData);
+        }}
         initialData={editingLuggage}
         participants={participants}
         tripId={activeTrip.id}
       />
-      <PriceQuoteModal isOpen={quoteItem !== null} onClose={() => setQuoteItem(null)} onSave={addPriceQuote} item={quoteItem} tripId={activeTrip.id} />
+      <PriceQuoteModal isOpen={canWrite && quoteItem !== null} onClose={() => setQuoteItem(null)} onSave={addPriceQuote} item={quoteItem} tripId={activeTrip.id} />
       <PriceResearchModal
-        isOpen={researchItem !== null}
+        isOpen={canWrite && researchItem !== null}
         onClose={() => setResearchItem(null)}
         item={researchItem}
         tripId={activeTrip.id}
-        destination={activeTrip.destination_main}
+        destination={activeTrip?.destination_main || ''}
         userId={session?.user?.id ?? ''}
         onAccept={addPriceQuote}
       />
-      <AssumptionsModal isOpen={isAssumptionsOpen} onClose={() => setIsAssumptionsOpen(false)} assumptions={assumptionsWithLiveRate} onSave={handleSaveAssumptions} />
+      <AssumptionsModal isOpen={canWrite && isAssumptionsOpen} onClose={() => setIsAssumptionsOpen(false)} assumptions={assumptionsWithLiveRate} onSave={handleSaveAssumptions} />
       <StoreRadarModal
         isOpen={isStoreRadarOpen}
         onClose={() => setIsStoreRadarOpen(false)}
-        destination={activeTrip.destination_main.includes('Miami') ? 'Orlando, FL' : 'Orlando, FL'}
+        destination={activeTrip?.destination_main || ''}
       />
     </div>
   );

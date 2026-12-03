@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertTriangle, Edit2, Sparkles, Trash2 } from 'lucide-react';
 import { Avatar } from '../../../components/Avatar';
+import { useAuth } from '../../../context/AuthContext';
 import { participantsBelowMinHeight } from '../../../services/eligibility';
 import type { ItineraryItem, Participant } from '../../../types/database.types';
 
@@ -21,6 +22,8 @@ export const ItineraryItemCard: React.FC<ItineraryItemCardProps> = ({
   onEdit,
   onDelete,
 }) => {
+  const { activeRole } = useAuth();
+  const canWrite = activeRole !== null && activeRole !== 'viewer';
   const blockedByHeight = participantsBelowMinHeight(item, tripParticipants);
 
   return (
@@ -53,22 +56,26 @@ export const ItineraryItemCard: React.FC<ItineraryItemCardProps> = ({
             <Sparkles className="w-3.5 h-3.5 text-accent-400" />
             Dicas & Estratégia
           </button>
-          <button
-            type="button"
-            onClick={() => onEdit(item)}
-            className="p-1.5 rounded-lg bg-ink-800 text-ink-300 hover:text-ink-100 transition"
-          >
-            <Edit2 className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (confirm(`Deseja excluir "${item.title}"?`)) onDelete(item.id);
-            }}
-            className="p-1.5 rounded-lg bg-danger-500/10 text-danger-400 hover:bg-danger-500/20 transition"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
+          {canWrite && (
+            <>
+              <button
+                type="button"
+                onClick={() => onEdit(item)}
+                className="p-1.5 rounded-lg bg-ink-800 text-ink-300 hover:text-ink-100 transition"
+              >
+                <Edit2 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (confirm(`Deseja excluir "${item.title}"?`)) onDelete(item.id);
+                }}
+                className="p-1.5 rounded-lg bg-danger-500/10 text-danger-400 hover:bg-danger-500/20 transition"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </>
+          )}
         </div>
       </div>
 

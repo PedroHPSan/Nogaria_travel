@@ -3,6 +3,7 @@ import { AttractionGuideModal } from '../../components/modals/AttractionGuideMod
 import { DiningRadarModal } from '../../components/modals/DiningRadarModal';
 import { ItineraryModal } from '../../components/modals/ItineraryModal';
 import { ViewHeader } from '../../components/ui/ViewHeader';
+import { useAuth } from '../../context/AuthContext';
 import { useTrip } from '../../context/TripContext';
 import { todayLocalIso } from '../../services/dateUtils';
 import { shortestMinorWithHeight } from '../../services/eligibility';
@@ -29,6 +30,8 @@ export const ItineraryView: React.FC = () => {
     applyItineraryChanges,
     itineraryOutcomes,
   } = useTrip();
+  const { activeRole } = useAuth();
+  const canWrite = activeRole !== null && activeRole !== 'viewer';
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<ItineraryItem | null>(null);
@@ -97,9 +100,12 @@ export const ItineraryView: React.FC = () => {
         actions={
           <ItineraryHeaderActions
             filteredCount={filteredItinerary.length}
-            onOpenAiWizard={() => setIsAiWizardOpen(true)}
+            onOpenAiWizard={() => {
+              if (canWrite) setIsAiWizardOpen(true);
+            }}
             onOpenDiningRadar={() => setIsDiningRadarOpen(true)}
             onOpenAdd={() => {
+              if (!canWrite) return;
               setEditingItem(null);
               setIsModalOpen(true);
             }}
@@ -123,7 +129,9 @@ export const ItineraryView: React.FC = () => {
           <div className="space-y-3">
             {filteredItinerary.length === 0 ? (
               <div className="p-8 rounded-2xl glass-card text-center border border-ink-800 text-ink-400 text-xs">
-                Nenhuma atividade cadastrada para os filtros selecionados. Clique em "+ Nova Atividade" para adicionar.
+                {canWrite
+                  ? 'Nenhuma atividade cadastrada para os filtros selecionados. Clique em "+ Nova Atividade" para adicionar.'
+                  : 'Nenhuma atividade cadastrada para os filtros selecionados.'}
               </div>
             ) : (
               filteredItinerary.map(item => (
@@ -137,10 +145,13 @@ export const ItineraryView: React.FC = () => {
                     setIsGuideModalOpen(true);
                   }}
                   onEdit={selected => {
+                    if (!canWrite) return;
                     setEditingItem(selected);
                     setIsModalOpen(true);
                   }}
-                  onDelete={deleteItineraryItem}
+                  onDelete={id => {
+                    if (canWrite) deleteItineraryItem(id);
+                  }}
                 />
               ))
             )}
@@ -180,14 +191,20 @@ export const ItineraryView: React.FC = () => {
           tripStart={activeTrip.start_date}
           tripEnd={activeTrip.end_date}
           destination={activeTrip.destination_main}
-          onApply={changes => applyItineraryChanges(activeTrip.id, changes)}
+          onApply={changes =>
+            canWrite ? applyItineraryChanges(activeTrip.id, changes) : Promise.resolve({ ok: false as const })
+          }
         />
       )}
 
       <ItineraryModal
-        isOpen={isModalOpen}
+        isOpen={canWrite && isModalOpen}
         onClose={() => setIsModalOpen(false)}
-        onSave={iData => (editingItem ? updateItineraryItem(editingItem.id, iData) : addItineraryItem(iData))}
+        onSave={iData => {
+          if (!canWrite) return;
+          if (editingItem) updateItineraryItem(editingItem.id, iData);
+          else addItineraryItem(iData);
+        }}
         initialData={editingItem}
         participants={participants}
         tripId={activeTrip.id}
@@ -196,7 +213,7 @@ export const ItineraryView: React.FC = () => {
       <DiningRadarModal
         isOpen={isDiningRadarOpen}
         onClose={() => setIsDiningRadarOpen(false)}
-        initialDestination={activeTrip.destination_main.includes('Miami') ? 'Orlando / Kissimmee' : 'Orlando / Kissimmee'}
+        initialDestination={activeTrip?.destination_main || ''}
       />
 
       <AttractionGuideModal
@@ -206,7 +223,7 @@ export const ItineraryView: React.FC = () => {
       />
 
       <AiItineraryWizardModal
-        isOpen={isAiWizardOpen}
+        isOpen={canWrite && isAiWizardOpen}
         onClose={() => setIsAiWizardOpen(false)}
         trip={{
           id: activeTrip.id,
