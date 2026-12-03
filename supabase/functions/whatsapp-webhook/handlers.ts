@@ -3,14 +3,17 @@ import { extractJsonFromDocument, resolveGeminiModel, type ChatMessage } from '.
 import {
   chatWithConfiguredProvider,
   estimateCostUsd,
-  evaluateTenantAiBudget,
+  evaluateStrictTenantAiGuardrails,
   summarizeAiUsageRows,
-  type BudgetCheckResult,
+  type GuardrailCheckResult,
+  type GuardrailDenialReason,
 } from '../_shared/aiProvider.ts';
+import { evaluateUserMessageSecurity, sanitizeUntrustedText } from '../_shared/aiSecurityGuard.ts';
 import { downloadMedia, sendTextMessage, sendTypingIndicator } from '../_shared/whatsappClient.ts';
 import { toWhatsappMarkdown } from '../_shared/formatter.ts';
 import { fetchTripContext, buildSystemPrompt, localDateIso } from '../_shared/tripContext.ts';
 import { createToolExecutor, TOOL_DECLARATIONS } from '../_shared/tripTools.ts';
+import { findParticipantByPhone } from '../_shared/tools/entityResolution.ts';
 import { stagePendingWrite } from '../_shared/pendingWrites.ts';
 import {
   VOUCHER_PROMPT,
@@ -35,6 +38,39 @@ import {
 const HISTORY_LIMIT = 10;
 const MAX_BODY_CHARS = 4000;
 const VOUCHER_MIME_RE = /^(image\/(jpeg|png|webp)|application\/pdf)$/i;
+const SIGNATURE_HEADER_RE = /^sha256=([0-9a-f]{64})$/i;
+
+function getEnv(name: string): string | undefined {
+  return typeof Deno !== 'undefined' ? Deno.env.get(name) : undefined;
+}
+
+/** Valida assinatura HMAC-SHA256 da Meta em modo fail-closed (tempo constante via WebCrypto). */
+export async function verifyWhatsappSignature(
+  rawBody: string,
+  signatureHeader: string | null,
+  appSecret: string | undefined | null,
+): Promise<boolean> {
+  if (!appSecret || !appSecret.trim()) return false;
+  if (!signatureHeader) return false;
+
+  const match = SIGNATURE_HEADER_RE.exec(signatureHeader);
+  if (!match) return false;
+
+  const hex = match[1];
+  const sigBytes = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) {
+    sigBytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(appSecret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['verify'],
+  );
+  return await crypto.subtle.verify('HMAC', key, sigBytes, new TextEncoder().encode(rawBody));
+}
 
 export interface IncomingTextMessage {
   kind: 'text';
@@ -157,7 +193,7 @@ async function sendAndLogReply(
 ): Promise<void> {
   const sent = await sendTextMessage({
     phoneNumberId: input.phoneNumberId,
-    accessToken: Deno.env.get('META_WA_TOKEN') ?? '',
+    accessToken: getEnv('META_WA_TOKEN') ?? '',
     to: input.to,
     text: input.text,
   });
@@ -172,7 +208,16 @@ async function sendAndLogReply(
   });
 }
 
-function formatAiBudgetExceededWhatsapp(reason: 'daily_token_limit' | 'monthly_budget_usd'): string {
+function formatAiBudgetExceededWhatsapp(reason: GuardrailDenialReason): string {
+  if (reason === 'rpm_limit') {
+    return 'Muitas mensagens em sequência por aqui. 😊 Aguarde alguns segundinhos e tente novamente!';
+  }
+  if (reason === 'rpd_limit') {
+    return (
+      'O limite diário de requisições da IA foi atingido por hoje, então vou dar uma pausa por aqui. 😊 ' +
+      'Amanhã volto normalmente — enquanto isso, o roteiro e os voos continuam disponíveis no app!'
+    );
+  }
   if (reason === 'daily_token_limit') {
     return (
       'O limite diário de uso da IA foi atingido por hoje, então vou dar uma pausa por aqui. 😊 ' +
@@ -185,11 +230,11 @@ function formatAiBudgetExceededWhatsapp(reason: 'daily_token_limit' | 'monthly_b
   );
 }
 
-async function loadTenantAiAndBudget(
+export async function loadTenantAiAndBudget(
   supabase: SupabaseClient,
   tenantId: string,
   now: Date,
-): Promise<{ aiConfig: TenantAiConfigRow | null; budget: BudgetCheckResult }> {
+): Promise<{ aiConfig: TenantAiConfigRow | null; budget: GuardrailCheckResult }> {
   const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
   const [aiConfigRes, usageRes] = await Promise.all([
     supabase
@@ -207,16 +252,23 @@ async function loadTenantAiAndBudget(
       .gte('timestamp', monthStart),
   ]);
 
+  const aiConfig = (aiConfigRes.data as TenantAiConfigRow | null) ?? null;
   if (usageRes.error) {
     console.warn('[whatsapp-webhook] Falha ao consultar ai_usage_logs:', usageRes.error.message);
+    return {
+      aiConfig,
+      budget: { allowed: false, reason: 'daily_token_limit', message: 'Sistema temporariamente indisponível.' },
+    };
   }
+
   const usageSummary = summarizeAiUsageRows(usageRes.data ?? [], now);
-  const aiConfig = (aiConfigRes.data as TenantAiConfigRow | null) ?? null;
-  const budget = evaluateTenantAiBudget({
+  const budget = evaluateStrictTenantAiGuardrails({
     dailyTokenLimit: aiConfig?.daily_token_limit,
     monthlyBudgetUsd: aiConfig?.monthly_budget_usd,
     tokensUsedToday: usageSummary.tokensUsedToday,
     costUsdThisMonth: usageSummary.costUsdThisMonth,
+    requestsLastMinute: usageSummary.requestsLastMinute,
+    requestsToday: usageSummary.requestsToday,
   });
 
   return { aiConfig, budget };
@@ -241,7 +293,10 @@ async function loadHistory(
     .filter(m => m.wa_message_id !== currentWaMessageId)
     .slice(0, HISTORY_LIMIT)
     .reverse()
-    .map(m => ({ role: m.direction === 'inbound' ? ('user' as const) : ('model' as const), text: m.body }));
+    .map(m => ({
+      role: m.direction === 'inbound' ? ('user' as const) : ('model' as const),
+      text: sanitizeUntrustedText(typeof m.body === 'string' ? m.body : '', MAX_BODY_CHARS),
+    }));
 }
 
 async function quotaNoticeSentToday(
@@ -274,7 +329,7 @@ async function notifyAdminQuota(
   if (!adminPhone || (await quotaNoticeSentToday(supabase, config.tenant_id, adminPhone, status.kind, now))) return;
   try {
     const text = formatAdminQuotaAlert(status);
-    await sendTextMessage({ phoneNumberId, accessToken: Deno.env.get('META_WA_TOKEN') ?? '', to: adminPhone, text });
+    await sendTextMessage({ phoneNumberId, accessToken: getEnv('META_WA_TOKEN') ?? '', to: adminPhone, text });
     await supabase.from('whatsapp_messages').insert({
       tenant_id: config.tenant_id,
       direction: 'outbound',
@@ -340,25 +395,24 @@ async function handleLocationMessage(supabase: SupabaseClient, msg: IncomingLoca
     .eq('phone_number_id', msg.phoneNumberId)
     .maybeSingle();
   if (!config || !config.enabled) return 'ignored:no-config';
+
+  const ctx = await fetchTripContext(supabase, config.tenant_id, localDateIso(new Date(), config.timezone));
+  const sender = ctx.trip ? findParticipantByPhone(ctx.participants, msg.from) : null;
+  if (!ctx.trip || !sender) return 'ignored:unregistered-sender';
+
   if ((await insertInboundMessage(supabase, config.tenant_id, msg, '[localização compartilhada]')) === 'duplicate') {
     return 'ignored:duplicate';
   }
 
-  const ctx = await fetchTripContext(supabase, config.tenant_id, localDateIso(new Date(), config.timezone));
-  const senderDigits = msg.from.replace(/\D/g, '');
-  const sender = ctx.participants.find(p => (p.whatsapp_phone ?? '').replace(/\D/g, '') === senderDigits);
-
-  if (sender && ctx.trip) {
-    const { error: upsertErr } = await supabase.from('participant_locations').upsert(
-      { tenant_id: config.tenant_id, trip_id: ctx.trip.id, participant_id: sender.id, lat: msg.lat, lng: msg.lng, shared_at: new Date().toISOString() },
-      { onConflict: 'participant_id' },
-    );
-    if (upsertErr) console.error(`[whatsapp-webhook] Falha ao salvar localização de ${msg.from}:`, upsertErr);
-  }
+  const { error: upsertErr } = await supabase.from('participant_locations').upsert(
+    { tenant_id: config.tenant_id, trip_id: ctx.trip.id, participant_id: sender.id, lat: msg.lat, lng: msg.lng, shared_at: new Date().toISOString() },
+    { onConflict: 'participant_id' },
+  );
+  if (upsertErr) console.error(`[whatsapp-webhook] Falha ao salvar localização de ${msg.from}:`, upsertErr);
 
   await sendTextMessage({
     phoneNumberId: msg.phoneNumberId,
-    accessToken: Deno.env.get('META_WA_TOKEN') ?? '',
+    accessToken: getEnv('META_WA_TOKEN') ?? '',
     to: msg.from,
     text: '📍 Localização recebida! Já uso ela pra calcular a rota quando você perguntar "como chego lá".',
   });
@@ -416,9 +470,9 @@ async function extractAndReplyMedia(
     startedAt: number;
   },
 ): Promise<string> {
-  const apiKey = Deno.env.get('GEMINI_API_KEY');
+  const apiKey = getEnv('GEMINI_API_KEY');
   if (!apiKey) throw new Error('GEMINI_API_KEY não configurada nas secrets do Supabase.');
-  const media = await downloadMedia({ mediaId: input.msg.mediaId, accessToken: Deno.env.get('META_WA_TOKEN') ?? '' });
+  const media = await downloadMedia({ mediaId: input.msg.mediaId, accessToken: getEnv('META_WA_TOKEN') ?? '' });
   const { json: extractedJson, usage } = await extractJsonFromDocument({
     apiKey,
     model: input.model,
@@ -448,18 +502,24 @@ async function handleMediaMessage(supabase: SupabaseClient, msg: IncomingMediaMe
   const { data: config } = await supabase
     .from('whatsapp_configs').select('tenant_id, timezone, enabled').eq('phone_number_id', msg.phoneNumberId).maybeSingle();
   if (!config || !config.enabled) return 'ignored:no-config';
-  if ((await insertInboundMessage(supabase, config.tenant_id, msg, '[documento enviado]')) === 'duplicate') return 'ignored:duplicate';
 
   const now = new Date();
   const ctx = await fetchTripContext(supabase, config.tenant_id, localDateIso(now, config.timezone));
-  if (!ctx.trip) {
+  if (!ctx.trip) return 'ignored:no-trip';
+
+  const sender = findParticipantByPhone(ctx.participants, msg.from);
+  if (!sender) return 'ignored:unregistered-sender';
+
+  if ((await insertInboundMessage(supabase, config.tenant_id, msg, '[documento enviado]')) === 'duplicate') return 'ignored:duplicate';
+
+  if (!sender.can_manage_itinerary) {
     await sendAndLogReply(supabase, {
       tenantId: config.tenant_id,
       phoneNumberId: msg.phoneNumberId,
       to: msg.from,
-      text: 'Recebi o documento, mas não achei uma viagem ativa pra cadastrar. Cria a viagem no app primeiro! 🧳',
+      text: 'Apenas organizadores com permissão de roteiro podem importar reservas ou documentos pelo WhatsApp.',
     });
-    return 'replied:no-trip';
+    return 'replied:media-permission-denied';
   }
 
   const { aiConfig, budget } = await loadTenantAiAndBudget(supabase, config.tenant_id, now);
@@ -520,7 +580,7 @@ async function handleQuotaExceededReply(
     return 'ignored:quota-exceeded';
   }
   const text = formatQuotaExceeded(quota, nextMonthStartLocalIso(now, config.timezone));
-  await sendTextMessage({ phoneNumberId: msg.phoneNumberId, accessToken: Deno.env.get('META_WA_TOKEN') ?? '', to: msg.from, text });
+  await sendTextMessage({ phoneNumberId: msg.phoneNumberId, accessToken: getEnv('META_WA_TOKEN') ?? '', to: msg.from, text });
   await supabase.from('whatsapp_messages').insert({
     tenant_id: config.tenant_id,
     direction: 'outbound',
@@ -545,9 +605,13 @@ async function executeAndReplyChat(
     startedAt: number;
   },
 ): Promise<string> {
-  const geminiApiKey = Deno.env.get('GEMINI_API_KEY') ?? null;
-  const claudeApiKey = Deno.env.get('ANTHROPIC_API_KEY') ?? null;
+  const geminiApiKey = getEnv('GEMINI_API_KEY') ?? null;
+  const claudeApiKey = getEnv('ANTHROPIC_API_KEY') ?? null;
   if (!geminiApiKey) throw new Error('GEMINI_API_KEY não configurada nas secrets do Supabase.');
+
+  let extraTokensIn = 0;
+  let extraTokensOut = 0;
+  let extraCostUsd = 0;
 
   const history = await loadHistory(supabase, input.config.tenant_id, input.msg.from, input.msg.waMessageId);
   const { text, usage, provider, model, costUsd, fallbackFrom } = await chatWithConfiguredProvider({
@@ -566,10 +630,15 @@ async function executeAndReplyChat(
       timeZone: input.config.timezone,
       senderPhone: input.msg.from,
       phoneNumberId: input.msg.phoneNumberId,
-      metaAccessToken: Deno.env.get('META_WA_TOKEN') ?? '',
-      googleMapsApiKey: Deno.env.get('GOOGLE_MAPS_API_KEY') ?? null,
+      metaAccessToken: getEnv('META_WA_TOKEN') ?? '',
+      googleMapsApiKey: getEnv('GOOGLE_MAPS_API_KEY') ?? null,
       geminiApiKey,
       geminiModel: resolveGeminiModel(input.aiConfig?.model_name),
+      onExtraUsage: u => {
+        extraTokensIn += u.tokensIn;
+        extraTokensOut += u.tokensOut;
+        extraCostUsd += estimateCostUsd(u.model, u);
+      },
     }),
   });
 
@@ -592,8 +661,12 @@ async function executeAndReplyChat(
     waMessageId: input.msg.waMessageId,
     provider,
     model,
-    usage,
-    costUsd,
+    usage: {
+      ...usage,
+      tokensIn: usage.tokensIn + extraTokensIn,
+      tokensOut: usage.tokensOut + extraTokensOut,
+    },
+    costUsd: Number((costUsd + extraCostUsd).toFixed(6)),
     latencyMs: Date.now() - input.startedAt,
   });
   return 'replied';
@@ -607,23 +680,36 @@ async function handleMessage(supabase: SupabaseClient, msg: IncomingTextMessage)
     .eq('phone_number_id', msg.phoneNumberId)
     .maybeSingle();
   if (!config || !config.enabled) return 'ignored:no-config';
-  if ((await insertInboundMessage(supabase, config.tenant_id, msg, msg.text)) === 'duplicate') return 'ignored:duplicate';
 
   const now = new Date();
-  const quota = await checkQuota(supabase, config, msg, now);
-  if (quota.kind === 'exceeded') return handleQuotaExceededReply(supabase, config, msg, quota, now);
-
   const todayIso = localDateIso(now, config.timezone);
   const ctx = await fetchTripContext(supabase, config.tenant_id, todayIso);
-  if (!ctx.trip) {
-    await sendTextMessage({
+  if (!ctx.trip) return 'ignored:no-trip';
+
+  const sender = findParticipantByPhone(ctx.participants, msg.from);
+  if (!sender) return 'ignored:unregistered-sender';
+
+  if ((await insertInboundMessage(supabase, config.tenant_id, msg, msg.text)) === 'duplicate') return 'ignored:duplicate';
+
+  const sec = evaluateUserMessageSecurity(msg.text);
+  if (!sec.allowed) {
+    await sendAndLogReply(supabase, {
+      tenantId: config.tenant_id,
       phoneNumberId: msg.phoneNumberId,
-      accessToken: Deno.env.get('META_WA_TOKEN') ?? '',
       to: msg.from,
-      text: 'Nenhuma viagem ativa encontrada. Cadastre uma viagem na plataforma para eu poder ajudar! 🧳',
+      text: sec.userMessage,
     });
-    return 'replied:no-trip';
+    return 'replied:security-blocked';
   }
+
+  await sendTypingIndicator({
+    phoneNumberId: msg.phoneNumberId,
+    accessToken: getEnv('META_WA_TOKEN') ?? '',
+    messageId: msg.waMessageId,
+  });
+
+  const quota = await checkQuota(supabase, config, msg, now);
+  if (quota.kind === 'exceeded') return handleQuotaExceededReply(supabase, config, msg, quota, now);
 
   const { aiConfig, budget } = await loadTenantAiAndBudget(supabase, config.tenant_id, now);
   if (!budget.allowed) {
@@ -636,7 +722,7 @@ async function handleMessage(supabase: SupabaseClient, msg: IncomingTextMessage)
     });
     return 'replied:ai-budget-exceeded';
   }
-  return executeAndReplyChat(supabase, { config, msg, ctx, aiConfig, quota, todayIso, now, startedAt });
+  return executeAndReplyChat(supabase, { config, msg: { ...msg, text: sec.sanitizedText }, ctx, aiConfig, quota, todayIso, now, startedAt });
 }
 
 async function logChatTelemetry(
@@ -680,7 +766,7 @@ async function sendFallback(
   const text = 'Ops, tive um probleminha técnico aqui e não consegui responder agora. 😅 Manda de novo em instantes?';
   let sent: { waMessageId: string | null } | null = null;
   try {
-    sent = await sendTextMessage({ phoneNumberId: msg.phoneNumberId, accessToken: Deno.env.get('META_WA_TOKEN') ?? '', to: msg.from, text });
+    sent = await sendTextMessage({ phoneNumberId: msg.phoneNumberId, accessToken: getEnv('META_WA_TOKEN') ?? '', to: msg.from, text });
   } catch (sendError) {
     console.error(`[whatsapp-webhook] Falha ao enviar fallback para ${msg.from}:`, sendError);
   }
@@ -708,9 +794,6 @@ export async function processMessages(supabase: SupabaseClient, messages: Incomi
   const results: Record<string, string> = {};
   for (const msg of messages) {
     try {
-      if (msg.kind === 'text') {
-        await sendTypingIndicator({ phoneNumberId: msg.phoneNumberId, accessToken: Deno.env.get('META_WA_TOKEN') ?? '', messageId: msg.waMessageId });
-      }
       results[msg.waMessageId] =
         msg.kind === 'location'
           ? await handleLocationMessage(supabase, msg)

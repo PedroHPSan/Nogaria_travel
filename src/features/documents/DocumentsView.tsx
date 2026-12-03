@@ -3,6 +3,7 @@ import { useTrip } from '../../context/TripContext';
 import { DocumentModal } from '../../components/modals/DocumentModal';
 import { ViewHeader } from '../../components/ui/ViewHeader';
 import { EmptyState } from '../../components/ui/EmptyState';
+import { resolveTripDocumentUrl } from '../../services/storageService';
 import {
   FileText,
   Plus,
@@ -18,6 +19,23 @@ export const DocumentsView: React.FC = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const [openingDocId, setOpeningDocId] = useState<string | null>(null);
+  const [openError, setOpenError] = useState<{ docId: string; message: string } | null>(null);
+
+  const handleOpenDocument = async (docId: string, fileUrl: string) => {
+    setOpeningDocId(docId);
+    setOpenError(null);
+    try {
+      const { url, error } = await resolveTripDocumentUrl(fileUrl);
+      if (error || !url) {
+        setOpenError({ docId, message: error ?? 'Não foi possível abrir o documento.' });
+        return;
+      }
+      window.open(url, '_blank', 'noopener,noreferrer');
+    } finally {
+      setOpeningDocId(null);
+    }
+  };
 
   const tripDocs = documents.filter(d => d.trip_id === activeTrip.id);
   const filtered = tripDocs.filter(d => {
@@ -117,16 +135,19 @@ export const DocumentsView: React.FC = () => {
 
               <div className="flex items-center justify-between text-xs pt-2 border-t border-ink-800 text-ink-400">
                 <span>{doc.file_size || 'PDF'}{linkedParticipant ? ` • ${linkedParticipant.full_name}` : ''}</span>
-                <a
-                  href={doc.file_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-info-400 hover:text-info-300 font-semibold flex items-center gap-1"
+                <button
+                  type="button"
+                  onClick={() => void handleOpenDocument(doc.id, doc.file_url)}
+                  disabled={openingDocId === doc.id}
+                  className="text-info-400 hover:text-info-300 disabled:opacity-50 font-semibold flex items-center gap-1 cursor-pointer"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
-                  Abrir Voucher
-                </a>
+                  {openingDocId === doc.id ? 'Abrindo...' : 'Abrir Voucher'}
+                </button>
               </div>
+              {openError?.docId === doc.id && (
+                <p className="text-[11px] text-danger-400">{openError.message}</p>
+              )}
 
             </div>
           );

@@ -25,7 +25,12 @@ async function consumeDocumentPendingWrite(
       },
     };
   }
-  const payload = await consumePendingWrite(ctx.supabase, { senderPhone: ctx.senderPhone, toolName });
+  const payload = await consumePendingWrite(ctx.supabase, {
+    tenantId: ctx.tenantId,
+    tripId: ctx.tripId,
+    senderPhone: ctx.senderPhone,
+    toolName,
+  });
   if (!payload) {
     return {
       ok: false,
@@ -40,6 +45,9 @@ async function consumeDocumentPendingWrite(
 
 // Segunda fase da ingestão de voucher (#28): a primeira fase ocorre no webhook ao receber foto/PDF.
 async function handleCreateFlightFromDocument(ctx: ToolContext, args: Record<string, unknown>): Promise<unknown> {
+  const denied = assertCanManageItinerary(ctx.participants, ctx.senderPhone, 'Cadastrar reservas por documento', ctx.callerRole);
+  if (denied) return denied;
+
   const consumed = await consumeDocumentPendingWrite(ctx, 'create_flight_from_document', args.confirm === true);
   if (!consumed.ok) return consumed.response;
 
@@ -62,6 +70,9 @@ async function handleCreateFlightFromDocument(ctx: ToolContext, args: Record<str
 }
 
 async function handleCreateAccommodationFromDocument(ctx: ToolContext, args: Record<string, unknown>): Promise<unknown> {
+  const denied = assertCanManageItinerary(ctx.participants, ctx.senderPhone, 'Cadastrar reservas por documento', ctx.callerRole);
+  if (denied) return denied;
+
   const consumed = await consumeDocumentPendingWrite(ctx, 'create_accommodation_from_document', args.confirm === true);
   if (!consumed.ok) return consumed.response;
 
@@ -89,7 +100,7 @@ async function handleSaveTripIdea(ctx: ToolContext, args: Record<string, unknown
     throw new Error('Argumento inválido: category deve ser negocio, viagem ou outro.');
   }
 
-  const denied = assertCanManageItinerary(ctx.participants, ctx.senderPhone, 'Salvar ideias da viagem');
+  const denied = assertCanManageItinerary(ctx.participants, ctx.senderPhone, 'Salvar ideias da viagem', ctx.callerRole);
   if (denied) return denied;
 
   const author = findParticipantByPhone(ctx.participants, ctx.senderPhone);

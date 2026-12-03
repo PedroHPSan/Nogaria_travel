@@ -62,7 +62,7 @@ describe('resolveRescheduleTarget', () => {
 describe('mark_itinerary_item_done — confirmação em duas fases', () => {
   it('primeira chamada (sem confirm) não escreve, só devolve preview', async () => {
     const supabase = createTestSupabase(
-      { itinerary_items: [{ id: 'i1', title: 'Space Mountain', date: '2026-09-06', time_start: '10:00:00', participant_status: {} }] },
+      { itinerary_items: [{ id: 'i1', trip_id: 'trip1', title: 'Space Mountain', date: '2026-09-06', time_start: '10:00:00', participant_status: {} }] },
       () => ({
         data: [{ id: 'i1', title: 'Space Mountain', item_date: '2026-09-06', time_start: '10:00:00', participant_status: {}, score: 0.95 }],
         error: null,
@@ -83,7 +83,7 @@ describe('mark_itinerary_item_done — confirmação em duas fases', () => {
 
   it('segunda chamada com confirm=true aplica exatamente o que foi mostrado no preview', async () => {
     const supabase = createTestSupabase(
-      { itinerary_items: [{ id: 'i1', title: 'Space Mountain', date: '2026-09-06', time_start: '10:00:00', participant_status: {} }] },
+      { itinerary_items: [{ id: 'i1', trip_id: 'trip1', title: 'Space Mountain', date: '2026-09-06', time_start: '10:00:00', participant_status: {} }] },
       () => ({
         data: [{ id: 'i1', title: 'Space Mountain', item_date: '2026-09-06', time_start: '10:00:00', participant_status: {}, score: 0.95 }],
         error: null,
@@ -139,7 +139,7 @@ describe('reschedule_itinerary_item — conflito e confirmação', () => {
           { id: 'i2', trip_id: 'trip1', title: 'Reunião de família', date: '2026-09-06', time_start: '13:00:00', time_end: '14:00:00' },
         ],
         trips: [{ id: 'trip1', start_date: '2026-09-01', end_date: '2026-09-15' }],
-        activity_reminders: [{ id: 'r1', itinerary_item_id: 'i1', participant_id: 'p1', kind: 'lead' }],
+        activity_reminders: [{ id: 'r1', trip_id: 'trip1', itinerary_item_id: 'i1', participant_id: 'p1', kind: 'lead' }],
       },
       () => ({
         data: [{ id: 'i1', title: 'Almoço', item_date: '2026-09-06', time_start: '12:00:00', participant_status: {}, score: 0.95 }],

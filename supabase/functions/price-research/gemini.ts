@@ -55,6 +55,21 @@ function repairTruncatedJson(jsonText: string): string {
   return withoutTrailingComma + stack.reverse().join('');
 }
 
+export function sanitizeValidHttpsUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+      return undefined;
+    }
+    return parsed.href;
+  } catch {
+    return undefined;
+  }
+}
+
 function sanitizeCandidates(rawCandidates: unknown[], fallbackDate: string): PriceQuoteCandidate[] {
   if (!Array.isArray(rawCandidates)) return [];
 
@@ -97,7 +112,7 @@ function sanitizeCandidates(rawCandidates: unknown[], fallbackDate: string): Pri
       price,
       currency,
       price_kind: priceKind,
-      url: typeof c.url === 'string' && c.url.startsWith('http') ? c.url : undefined,
+      url: sanitizeValidHttpsUrl(c.url),
       observed_at: typeof c.observed_at === 'string' && c.observed_at ? c.observed_at : fallbackDate,
       confidence,
       source_note: typeof c.source_note === 'string' ? c.source_note : undefined,

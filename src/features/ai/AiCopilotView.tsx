@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Cpu } from 'lucide-react';
 import { ViewHeader } from '../../components/ui/ViewHeader';
+import { useAuth } from '../../context/AuthContext';
 import { useTrip } from '../../context/TripContext';
 import { sendCopilotMessage } from '../../services/ai/copilotClient';
 import { AiCopilotChatPanel, type CopilotUiMessage } from './components/AiCopilotChatPanel';
@@ -8,14 +9,14 @@ import { AiProviderSettingsCard } from './components/AiProviderSettingsCard';
 import { AiUsageLogsCard } from './components/AiUsageLogsCard';
 
 export const AiCopilotView: React.FC = () => {
+  const { activeRole } = useAuth();
   const { activeTrip, participants, aiProviders, addAiProvider, updateAiProvider, aiLogs } = useTrip();
+  const canEditConfig = activeRole === 'admin';
 
-  // Tenant novo: ai_provider_configs vem vazio (sem seed, #34) e sem nenhuma
-  // linha o painel inteiro fica sem o que editar. Cria a config padrão uma
-  // única vez em vez de deixar a tela sem campo preenchível.
+  // Tenant novo: caso ainda não exista config padrão, somente admins podem criar.
   const createdDefaultRef = useRef(false);
   useEffect(() => {
-    if (aiProviders.length > 0 || createdDefaultRef.current) return;
+    if (!canEditConfig || aiProviders.length > 0 || createdDefaultRef.current) return;
     createdDefaultRef.current = true;
     addAiProvider({
       provider: 'gemini',
@@ -26,7 +27,7 @@ export const AiCopilotView: React.FC = () => {
       monthly_budget_usd: 20,
       temperature: 0.3,
     });
-  }, [aiProviders.length, addAiProvider]);
+  }, [canEditConfig, aiProviders.length, addAiProvider]);
 
   const [activeProviderId, setActiveProviderId] = useState<string>(
     aiProviders.find(p => p.is_default)?.id || aiProviders[0]?.id || 'ai-gemini',
@@ -121,6 +122,7 @@ export const AiCopilotView: React.FC = () => {
           <AiProviderSettingsCard
             activeProvider={activeProvider}
             isGemini38OrLater={isGemini38OrLater}
+            canEditConfig={canEditConfig}
             onUpdateProvider={updateAiProvider}
           />
           <AiUsageLogsCard logs={aiLogs} />

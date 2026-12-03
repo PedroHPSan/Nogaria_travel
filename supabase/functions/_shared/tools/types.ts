@@ -73,6 +73,10 @@ export interface ToolContext {
    * para a API do Gemini e quebraria a busca.
    */
   geminiModel: string;
+  /** Papel do usuário web (ex.: 'owner' | 'editor' | 'viewer') quando aplicável. */
+  callerRole?: string | null;
+  /** Callback opcional para contabilizar tokens de chamadas auxiliares (ex.: web_search). */
+  onExtraUsage?: (u: { tokensIn: number; tokensOut: number; model: string }) => void;
 }
 
 /** O que `prepare()` devolve: ou uma resposta pronta (achou nada / ambíguo — não precisa confirmação), ou algo a confirmar. */

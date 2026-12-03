@@ -56,8 +56,17 @@ export function assertCanManageItinerary(
   participants: ParticipantRow[],
   senderPhone: string,
   actionLabel = 'Alterar o roteiro',
+  callerRole?: string | null,
 ): PermissionDenied | null {
-  if (senderPhone.startsWith('web:')) return null;
+  if (senderPhone.startsWith('web:')) {
+    if (callerRole === 'viewer') {
+      return {
+        allowed: false,
+        message: 'Perfil somente leitura (viewer) não pode alterar o roteiro.',
+      };
+    }
+    return null;
+  }
   const sender = findParticipantByPhone(participants, senderPhone);
   if (sender?.can_manage_itinerary) return null;
   return {
@@ -77,7 +86,12 @@ export async function withConfirmation(
   commit: (payload: Record<string, unknown>) => Promise<unknown>,
 ): Promise<unknown> {
   if (confirm) {
-    const payload = await consumePendingWrite(ctx.supabase, { senderPhone: ctx.senderPhone, toolName });
+    const payload = await consumePendingWrite(ctx.supabase, {
+      tenantId: ctx.tenantId,
+      tripId: ctx.tripId,
+      senderPhone: ctx.senderPhone,
+      toolName,
+    });
     if (!payload) {
       return { confirmed: false, message: 'Não achei nenhuma ação pendente para confirmar — peça de novo.' };
     }
@@ -187,6 +201,7 @@ function toReplanItem(row: ReplanRow): ReplanItem {
 
 async function markItemDoneForParticipants(
   supabase: SupabaseClient,
+  tripId: string,
   itemId: string,
   targetIds: string[],
 ): Promise<{ found: true; title: string } | { found: false; message: string }> {
@@ -194,18 +209,23 @@ async function markItemDoneForParticipants(
     .from('itinerary_items')
     .select('title, participant_status')
     .eq('id', itemId)
+    .eq('trip_id', tripId)
     .maybeSingle();
   if (!current) return { found: false, message: 'Essa atividade não existe mais no roteiro.' };
 
   const next = { ...((current.participant_status as Record<string, string> | null) ?? {}) };
   for (const id of targetIds) next[id] = 'done';
 
-  const { error } = await supabase.from('itinerary_items').update({ participant_status: next }).eq('id', itemId);
+  const { error } = await supabase
+    .from('itinerary_items')
+    .update({ participant_status: next })
+    .eq('id', itemId)
+    .eq('trip_id', tripId);
   if (error) throw new Error(`Erro ao atualizar atividade: ${error.message}`);
 
   // Se um check-in já tinha marcado isso como pendente/pulado, o
   // marcado-concluído manual resolve — a linha não faz mais sentido.
-  await supabase.from('itinerary_item_outcomes').delete().eq('itinerary_item_id', itemId);
+  await supabase.from('itinerary_item_outcomes').delete().eq('itinerary_item_id', itemId).eq('trip_id', tripId);
   return { found: true, title: current.title as string };
 }
 
@@ -214,7 +234,7 @@ async function prepareMarkDone(ctx: ToolContext, args: Record<string, unknown>):
   const date = optionalDate(args, 'date') ?? ctx.todayIso;
   const targets = findParticipant(ctx.participants, optionalString(args, 'participant'));
 
-  const denied = assertCanManageItinerary(ctx.participants, ctx.senderPhone, 'Marcar atividades como concluídas');
+  const denied = assertCanManageItinerary(ctx.participants, ctx.senderPhone, 'Marcar atividades como concluídas', ctx.callerRole);
   if (denied) return { kind: 'resolved', response: denied };
 
   const lookup = await resolveItineraryTarget(ctx.supabase, ctx.tripId, title, date);
@@ -227,11 +247,11 @@ async function prepareMarkDone(ctx: ToolContext, args: Record<string, unknown>):
 }
 
 async function commitMarkDone(ctx: ToolContext, payload: Record<string, unknown>): Promise<unknown> {
-  const denied = assertCanManageItinerary(ctx.participants, ctx.senderPhone, 'Marcar atividades como concluídas');
+  const denied = assertCanManageItinerary(ctx.participants, ctx.senderPhone, 'Marcar atividades como concluídas', ctx.callerRole);
   if (denied) return denied;
 
   const targetIds = payload.targetIds as string[];
-  const result = await markItemDoneForParticipants(ctx.supabase, payload.itemId as string, targetIds);
+  const result = await markItemDoneForParticipants(ctx.supabase, ctx.tripId, payload.itemId as string, targetIds);
   if (!result.found) return result;
 
   const markedFor = targetIds.map(id => {
@@ -249,7 +269,7 @@ function handleMarkItineraryItemDone(ctx: ToolContext, args: Record<string, unkn
 
 async function prepareCompleteTask(ctx: ToolContext, args: Record<string, unknown>): Promise<PrepareOutcome> {
   const title = requireString(args, 'title');
-  const denied = assertCanManageItinerary(ctx.participants, ctx.senderPhone, 'Concluir tarefas');
+  const denied = assertCanManageItinerary(ctx.participants, ctx.senderPhone, 'Concluir tarefas', ctx.callerRole);
   if (denied) return { kind: 'resolved', response: denied };
 
   const lookup = await resolveTaskTarget(ctx.supabase, ctx.tripId, title);
@@ -263,10 +283,14 @@ async function prepareCompleteTask(ctx: ToolContext, args: Record<string, unknow
 }
 
 async function commitCompleteTask(ctx: ToolContext, payload: Record<string, unknown>): Promise<unknown> {
-  const denied = assertCanManageItinerary(ctx.participants, ctx.senderPhone, 'Concluir tarefas');
+  const denied = assertCanManageItinerary(ctx.participants, ctx.senderPhone, 'Concluir tarefas', ctx.callerRole);
   if (denied) return denied;
 
-  const { error } = await ctx.supabase.from('tasks').update({ status: 'completed' }).eq('id', payload.taskId as string);
+  const { error } = await ctx.supabase
+    .from('tasks')
+    .update({ status: 'completed' })
+    .eq('id', payload.taskId as string)
+    .eq('trip_id', ctx.tripId);
   if (error) throw new Error(`Erro ao atualizar tarefa: ${error.message}`);
   return { found: true, updated: true, title: payload.taskTitle };
 }
@@ -324,7 +348,7 @@ function parseRescheduleArgs(args: Record<string, unknown>, todayIso: string): P
 
 async function prepareRescheduleItem(ctx: ToolContext, args: Record<string, unknown>): Promise<PrepareOutcome> {
   const parsed = parseRescheduleArgs(args, ctx.todayIso);
-  const denied = assertCanManageItinerary(ctx.participants, ctx.senderPhone, 'Reagendar atividades do roteiro');
+  const denied = assertCanManageItinerary(ctx.participants, ctx.senderPhone, 'Reagendar atividades do roteiro', ctx.callerRole);
   if (denied) return { kind: 'resolved', response: denied };
 
   // Busca pela data ATUAL do item, nunca pela nova — é o item que ainda não foi movido.
@@ -362,19 +386,20 @@ async function prepareRescheduleItem(ctx: ToolContext, args: Record<string, unkn
 }
 
 async function commitRescheduleItem(ctx: ToolContext, payload: Record<string, unknown>): Promise<unknown> {
-  const denied = assertCanManageItinerary(ctx.participants, ctx.senderPhone, 'Reagendar atividades do roteiro');
+  const denied = assertCanManageItinerary(ctx.participants, ctx.senderPhone, 'Reagendar atividades do roteiro', ctx.callerRole);
   if (denied) return denied;
 
   const itemId = payload.itemId as string;
   const { error } = await ctx.supabase
     .from('itinerary_items')
     .update({ date: payload.newDate, time_start: payload.newTimeStart, time_end: payload.newTimeEnd })
-    .eq('id', itemId);
+    .eq('id', itemId)
+    .eq('trip_id', ctx.tripId);
   if (error) throw new Error(`Erro ao reagendar atividade: ${error.message}`);
 
   // Limpa lembrete antigo (chave única impediria novo aviso) e pendência de check-in.
-  await ctx.supabase.from('activity_reminders').delete().eq('itinerary_item_id', itemId).eq('kind', 'lead');
-  await ctx.supabase.from('itinerary_item_outcomes').delete().eq('itinerary_item_id', itemId);
+  await ctx.supabase.from('activity_reminders').delete().eq('itinerary_item_id', itemId).eq('trip_id', ctx.tripId).eq('kind', 'lead');
+  await ctx.supabase.from('itinerary_item_outcomes').delete().eq('itinerary_item_id', itemId).eq('trip_id', ctx.tripId);
 
   const text = `📅 *Roteiro atualizado*: "${payload.itemTitle}" foi movido para ${payload.newDate} às ${String(payload.newTimeStart).slice(0, 5)}.`;
   const { notified, notReached } = await notifyParticipants(ctx, text);
@@ -403,7 +428,7 @@ async function handleSetActivityReminder(ctx: ToolContext, args: Record<string, 
     throw new Error('Argumento inválido: minutes_before deve ser um inteiro entre 0 e 720.');
   }
 
-  const denied = assertCanManageItinerary(ctx.participants, ctx.senderPhone, 'Configurar avisos de atividades');
+  const denied = assertCanManageItinerary(ctx.participants, ctx.senderPhone, 'Configurar avisos de atividades', ctx.callerRole);
   if (denied) return denied;
 
   const lookup = await resolveItineraryTarget(ctx.supabase, ctx.tripId, title, date);
@@ -412,7 +437,8 @@ async function handleSetActivityReminder(ctx: ToolContext, args: Record<string, 
   const { error: updErr } = await ctx.supabase
     .from('itinerary_items')
     .update({ reminder_minutes_before: minutes })
-    .eq('id', lookup.item.id);
+    .eq('id', lookup.item.id)
+    .eq('trip_id', ctx.tripId);
   if (updErr) throw new Error(`Erro ao ajustar o aviso: ${updErr.message}`);
   return { found: true, updated: true, title: lookup.item.title, minutes_before: minutes, disabled: minutes === 0 };
 }
@@ -426,14 +452,14 @@ async function handleConfirmItineraryOutcome(ctx: ToolContext, args: Record<stri
   }
   const note = optionalString(args, 'note');
 
-  const denied = assertCanManageItinerary(ctx.participants, ctx.senderPhone, 'Confirmar atividades do roteiro');
+  const denied = assertCanManageItinerary(ctx.participants, ctx.senderPhone, 'Confirmar atividades do roteiro', ctx.callerRole);
   if (denied) return denied;
 
   const lookup = await resolveItineraryTarget(ctx.supabase, ctx.tripId, title, date);
   if (lookup.kind === 'early') return lookup.response;
 
   if (outcome === 'done') {
-    const res = await markItemDoneForParticipants(ctx.supabase, lookup.item.id, ctx.participants.map(p => p.id));
+    const res = await markItemDoneForParticipants(ctx.supabase, ctx.tripId, lookup.item.id, ctx.participants.map(p => p.id));
     return res.found ? { found: true, outcome: 'done', title: res.title } : res;
   }
 
@@ -458,7 +484,7 @@ async function prepareCancelItem(ctx: ToolContext, args: Record<string, unknown>
   const title = requireString(args, 'title');
   const date = optionalDate(args, 'date') ?? ctx.todayIso;
 
-  const denied = assertCanManageItinerary(ctx.participants, ctx.senderPhone, 'Cancelar atividades do roteiro');
+  const denied = assertCanManageItinerary(ctx.participants, ctx.senderPhone, 'Cancelar atividades do roteiro', ctx.callerRole);
   if (denied) return { kind: 'resolved', response: denied };
 
   const lookup = await resolveItineraryTarget(ctx.supabase, ctx.tripId, title, date);
@@ -470,7 +496,7 @@ async function prepareCancelItem(ctx: ToolContext, args: Record<string, unknown>
 }
 
 async function commitCancelItem(ctx: ToolContext, payload: Record<string, unknown>): Promise<unknown> {
-  const denied = assertCanManageItinerary(ctx.participants, ctx.senderPhone, 'Cancelar atividades do roteiro');
+  const denied = assertCanManageItinerary(ctx.participants, ctx.senderPhone, 'Cancelar atividades do roteiro', ctx.callerRole);
   if (denied) return denied;
 
   const { error } = await ctx.supabase.from('itinerary_item_outcomes').upsert(
@@ -533,7 +559,7 @@ async function buildReplanProposal(
 }
 
 async function prepareReplanDay(ctx: ToolContext, args: Record<string, unknown>): Promise<PrepareOutcome> {
-  const denied = assertCanManageItinerary(ctx.participants, ctx.senderPhone, 'Replanejar o dia inteiro');
+  const denied = assertCanManageItinerary(ctx.participants, ctx.senderPhone, 'Replanejar o dia inteiro', ctx.callerRole);
   if (denied) return { kind: 'resolved', response: denied };
 
   const operation = requireString(args, 'operation');
@@ -558,7 +584,7 @@ async function prepareReplanDay(ctx: ToolContext, args: Record<string, unknown>)
 }
 
 async function commitReplanDay(ctx: ToolContext, payload: Record<string, unknown>): Promise<unknown> {
-  const denied = assertCanManageItinerary(ctx.participants, ctx.senderPhone, 'Replanejar o dia inteiro');
+  const denied = assertCanManageItinerary(ctx.participants, ctx.senderPhone, 'Replanejar o dia inteiro', ctx.callerRole);
   if (denied) return denied;
 
   const changes = payload.changes as { item_id: string; date: string; time_start: string; time_end: string | null; base_order: number | null }[];

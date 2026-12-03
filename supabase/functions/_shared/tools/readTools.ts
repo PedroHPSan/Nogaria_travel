@@ -13,6 +13,7 @@ import {
 import { computeBalances } from '../balances.ts';
 import { fetchDailyWeather } from '../weather.ts';
 import { fetchParkDayStatus } from '../parkStatus.ts';
+import { sanitizeUntrustedText, wrapUntrustedBlock } from '../aiSecurityGuard.ts';
 import { MAX_FLIGHT_ROWS, MAX_ROWS, type ToolContext, type ToolHandler } from './types.ts';
 import {
   findParticipantByPhone,
@@ -42,7 +43,11 @@ async function handleGetItinerary(ctx: ToolContext, args: Record<string, unknown
     .order('time_start', { ascending: true })
     .limit(MAX_ROWS);
   if (error) throw new Error(`Erro ao consultar roteiro: ${error.message}`);
-  return { date, items: data ?? [] };
+  const items = (data ?? []).map(item => ({
+    ...item,
+    notes: typeof item.notes === 'string' ? sanitizeUntrustedText(item.notes, 800) : item.notes,
+  }));
+  return { date, items };
 }
 
 async function handleGetTasks(ctx: ToolContext, args: Record<string, unknown>): Promise<unknown> {
@@ -241,7 +246,7 @@ async function handleListUnfulfilledActivities(ctx: ToolContext): Promise<unknow
       title: activity?.title ?? null,
       original_date: activity?.date ?? null,
       original_time: activity?.time_start ?? null,
-      note: row.note,
+      note: typeof row.note === 'string' ? sanitizeUntrustedText(row.note, 800) : row.note,
     };
   });
   return { pending };
@@ -258,14 +263,22 @@ async function handleListTripIdeas(ctx: ToolContext, args: Record<string, unknow
   if (category) query = query.eq('category', category);
   const { data, error } = await query;
   if (error) throw new Error(`Erro ao consultar ideias: ${error.message}`);
-  return { ideas: data ?? [] };
+  const ideas = (data ?? []).map(row => ({
+    ...row,
+    content: typeof row.content === 'string' ? sanitizeUntrustedText(row.content, 800) : row.content,
+  }));
+  return { ideas };
 }
 
 async function handleWebSearch(ctx: ToolContext, args: Record<string, unknown>): Promise<unknown> {
   if (!ctx.geminiApiKey) return { error: 'Busca na web indisponível no momento.' };
   const query = requireString(args, 'query');
   const result = await groundedSearch({ apiKey: ctx.geminiApiKey, model: ctx.geminiModel, query });
-  return { summary: result.text, sources: result.sources };
+  ctx.onExtraUsage?.({ tokensIn: result.usage.tokensIn, tokensOut: result.usage.tokensOut, model: ctx.geminiModel });
+  return {
+    summary: wrapUntrustedBlock('untrusted_web_snippet', result.text, 4000),
+    sources: result.sources,
+  };
 }
 
 function findPredominantPark(items: { park: string | null }[]): string | null {
