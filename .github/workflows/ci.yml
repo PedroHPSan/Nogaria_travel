@@ -23,6 +23,19 @@ jobs:
       - run: npm run build
       - run: npm test
 
+  migrations:
+    name: Migrations (do zero em Postgres local)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: checks
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.115.0
+      - run: supabase start -x studio,imgproxy,inbucket,edge-runtime,logflare,vector,supavisor
+      - run: supabase db reset --local --no-seed
+
   tenant-isolation:
     name: Isolamento entre tenants (RLS, Supabase real)
     runs-on: ubuntu-latest

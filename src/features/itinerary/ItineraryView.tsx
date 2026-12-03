@@ -179,6 +179,7 @@ export const ItineraryView: React.FC = () => {
           outcomes={itineraryOutcomes}
           tripStart={activeTrip.start_date}
           tripEnd={activeTrip.end_date}
+          destination={activeTrip.destination_main}
           onApply={changes => applyItineraryChanges(activeTrip.id, changes)}
         />
       )}

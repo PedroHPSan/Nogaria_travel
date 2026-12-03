@@ -15,6 +15,7 @@ import { arrayMove, sortableKeyboardCoordinates } from '@dnd-kit/sortable';
 import { AlertTriangle, Undo2 } from 'lucide-react';
 import type { ItineraryItem, Participant } from '../../types/database.types';
 import { useReplanDraft } from './useReplanDraft';
+import { useReplanConditions } from './hooks/useReplanConditions';
 import { ReplanDayColumn } from './ReplanDayColumn';
 import { ReplanItemCard } from './ReplanItemCard';
 
@@ -24,6 +25,7 @@ export interface ReplanBoardProps {
   outcomes: Record<string, { status: 'pending' | 'skipped' | 'cancelled'; note: string | null }>;
   tripStart: string;
   tripEnd: string;
+  destination?: string;
   onApply: (
     changes: { item_id: string; date: string; time_start: string; time_end: string | null; base_order: number | null }[],
   ) => Promise<{ ok: true; before: Record<string, unknown>[] } | { ok: false }>;
@@ -49,7 +51,7 @@ function enumerateDates(start: string, end: string): string[] {
  * usa por trás — nada é escrito até "Aplicar". Ver useReplanDraft.ts pelo
  * contrato de diff mínimo e _shared/replanEngine.ts pelas operações.
  */
-export const ReplanBoard: React.FC<ReplanBoardProps> = ({ items, participants, outcomes, tripStart, tripEnd, onApply }) => {
+export const ReplanBoard: React.FC<ReplanBoardProps> = ({ items, participants, outcomes, tripStart, tripEnd, destination, onApply }) => {
   const { draftItems, proposal, applying, shiftDay, swapDays, moveDay, resequenceDay, moveItemToDay, reset, apply, undo, canUndo } = useReplanDraft({
     items,
     tripStart,
@@ -68,6 +70,7 @@ export const ReplanBoard: React.FC<ReplanBoardProps> = ({ items, participants, o
     for (const d of Object.keys(map)) map[d].sort((a, b) => a.time_start.localeCompare(b.time_start));
     return map;
   }, [draftItems, dates]);
+  const conditionsByDate = useReplanConditions({ dates, itemsByDate, destination });
 
   const changedIds = useMemo(() => new Set(proposal.changes.map(c => c.item_id)), [proposal.changes]);
   const pendingItems = useMemo(() => draftItems.filter(i => outcomes[i.id]?.status === 'skipped'), [draftItems, outcomes]);
@@ -158,6 +161,8 @@ export const ReplanBoard: React.FC<ReplanBoardProps> = ({ items, participants, o
               items={itemsByDate[date]}
               changedIds={changedIds}
               outcomes={outcomes}
+              weatherLabel={conditionsByDate[date]?.weatherLabel ?? null}
+              parkLabel={conditionsByDate[date]?.parkLabel ?? null}
               allDates={dates}
               onShift={minutes => shiftDay(date, minutes)}
               onSwap={otherDate => swapDays(date, otherDate)}

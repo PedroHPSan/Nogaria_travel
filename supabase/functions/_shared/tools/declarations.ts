@@ -1,5 +1,6 @@
 import type { GeminiToolDeclaration } from '../gemini.ts';
 import { EXPENSE_CATEGORIES } from './types.ts';
+import { ITINERARY_CATEGORIES, PURCHASE_STATUSES } from './financeAndPlacesTools.ts';
 
 const CONFIRM_DESCRIPTION =
   'true só depois que a família confirmar explicitamente, numa mensagem seguinte, o resumo que você mostrou na resposta anterior. Nunca marque true na mesma mensagem que ainda não foi confirmada.';
@@ -261,6 +262,82 @@ export const TOOL_DECLARATIONS: GeminiToolDeclaration[] = [
         confirm: { type: 'boolean', description: CONFIRM_DESCRIPTION },
       },
       required: ['operation'],
+    },
+  },
+  {
+    name: 'get_purchase_status',
+    description:
+      'Consulta a lista de compras da viagem (purchase_items) e o saldo atual dos gift cards das lojas (gift_cards). ' +
+      'Use quando perguntarem sobre itens para comprar, status de encomendas ou saldo de gift card.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Termo de busca opcional (produto, marca ou loja).' },
+        status: {
+          type: 'string',
+          enum: [...PURCHASE_STATUSES],
+          description: 'Filtrar pelo status do item de compra (opcional).',
+        },
+      },
+    },
+  },
+  {
+    name: 'get_budget_summary',
+    description:
+      'Resume o orçamento da viagem: meta total dos participantes (budget_limit_usd), total pago em USD e BRL, total pendente em USD, saldo restante e quebra por categoria.',
+    parameters: {
+      type: 'object',
+      properties: {
+        category: {
+          type: 'string',
+          enum: [...EXPENSE_CATEGORIES],
+          description: 'Filtrar resumo por uma categoria específica de gasto (opcional).',
+        },
+      },
+    },
+  },
+  {
+    name: 'suggest_gap_activities',
+    description:
+      'Encontra janelas livres (>= 90 minutos) no roteiro de um dia e sugere 2–3 lugares próximos via Google Places com tempo de deslocamento (ou busca na web se o Places não estiver disponível).',
+    parameters: {
+      type: 'object',
+      properties: {
+        date: { type: 'string', description: 'Data no formato AAAA-MM-DD (opcional, default hoje).' },
+        after_time: { type: 'string', description: 'Horário mínimo HH:MM para a janela livre (opcional).' },
+        before_time: { type: 'string', description: 'Horário máximo HH:MM para a janela livre (opcional).' },
+        category_hint: {
+          type: 'string',
+          description: 'Tipo de sugestão desejada, ex.: restaurant, shopping, park, tour (opcional).',
+        },
+      },
+    },
+  },
+  {
+    name: 'add_itinerary_item',
+    description:
+      'Adiciona uma nova atividade ao roteiro da viagem. ' +
+      'Ação de organizador: só participantes autorizados a gerenciar o roteiro podem usar. ' +
+      'SEMPRE chame primeiro sem confirm — a tool valida a data, verifica conflitos de horário e devolve um resumo em "preview" para a família confirmar antes de gravar. ' +
+      'Só chame de novo com confirm=true depois que a família confirmar explicitamente numa mensagem seguinte.',
+    parameters: {
+      type: 'object',
+      properties: {
+        date: { type: 'string', description: 'Data da atividade no formato AAAA-MM-DD.' },
+        time_start: { type: 'string', description: 'Horário de início no formato HH:MM.' },
+        title: { type: 'string', description: 'Nome/título da atividade.' },
+        time_end: { type: 'string', description: 'Horário de término no formato HH:MM (opcional).' },
+        category: {
+          type: 'string',
+          enum: [...ITINERARY_CATEGORIES],
+          description: 'Categoria da atividade (opcional, default tour).',
+        },
+        location: { type: 'string', description: 'Endereço ou nome do local (opcional).' },
+        city: { type: 'string', description: 'Cidade da atividade (opcional).' },
+        notes: { type: 'string', description: 'Observações úteis (opcional).' },
+        confirm: { type: 'boolean', description: CONFIRM_DESCRIPTION },
+      },
+      required: ['date', 'time_start', 'title'],
     },
   },
 ];
