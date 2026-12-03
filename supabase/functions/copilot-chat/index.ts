@@ -31,8 +31,26 @@ const MAX_HISTORY = 10;
 // tratamento: o fan-out por WhatsApp é best-effort e vira no-op no web
 // (phoneNumberId vazio — ver notifyParticipants em tripTools.ts), então mover
 // uma atividade continua funcionando mesmo sem notificar ninguém por lá.
-const WEB_TOOL_NAMES = new Set(['get_itinerary', 'get_tasks', 'get_flight_info', 'mark_itinerary_item_done', 'complete_task', 'web_search', 'get_day_conditions', 'reschedule_itinerary_item']);
-const MUTATING_WEB_TOOLS = new Set(['mark_itinerary_item_done', 'complete_task', 'reschedule_itinerary_item']);
+const WEB_TOOL_NAMES = new Set([
+  'get_itinerary',
+  'get_tasks',
+  'get_flight_info',
+  'mark_itinerary_item_done',
+  'complete_task',
+  'web_search',
+  'get_day_conditions',
+  'reschedule_itinerary_item',
+  'get_purchase_status',
+  'get_budget_summary',
+  'suggest_gap_activities',
+  'add_itinerary_item',
+]);
+const MUTATING_WEB_TOOLS = new Set([
+  'mark_itinerary_item_done',
+  'complete_task',
+  'reschedule_itinerary_item',
+  'add_itinerary_item',
+]);
 const WEB_TOOLS = TOOL_DECLARATIONS.filter(t => WEB_TOOL_NAMES.has(t.name));
 
 interface TripRow {
@@ -59,10 +77,10 @@ function buildWebSystemPrompt(trip: TripRow, participants: ParticipantRow[], now
     `Agora é ${weekday}, ${todayIso}, ${time} (horário local, fuso ${timeZone}). Use SEMPRE estes valores para dia da semana, data e hora atual — nunca calcule nenhum deles por conta própria.`,
     `Viagem ativa: "${trip.title}" para ${trip.destination_main}, de ${trip.start_date} a ${trip.end_date}. Moeda base: ${trip.currency_base}.`,
     `Participantes: ${roster || 'não cadastrados'}.`,
-    '- Use as ferramentas disponíveis (roteiro, tarefas, voos) para consultar dados reais antes de responder. Nunca invente horários, preços ou reservas.',
-    '- mark_itinerary_item_done, complete_task e reschedule_itinerary_item têm confirmação em duas etapas: a primeira chamada (sem confirm) só valida e devolve um resumo em "preview" — mostre esse resumo ao usuário e espere confirmação explícita numa mensagem seguinte antes de chamar a MESMA ferramenta de novo com confirm=true.',
+    '- Use as ferramentas disponíveis (roteiro, tarefas, voos, compras, gift cards, orçamento e sugestões de atividades) para consultar dados reais antes de responder. Nunca invente horários, preços ou reservas.',
+    '- mark_itinerary_item_done, complete_task, reschedule_itinerary_item e add_itinerary_item têm confirmação em duas etapas: a primeira chamada (sem confirm) só valida e devolve um resumo em "preview" — mostre esse resumo ao usuário e espere confirmação explícita numa mensagem seguinte antes de chamar a MESMA ferramenta de novo com confirm=true.',
     '- Para reagendar uma atividade, use reschedule_itinerary_item com new_date, new_time_start ou shift_minutes. Ninguém é avisado por WhatsApp quando a mudança vem do Copiloto web — se for relevante, sugira ao usuário avisar os outros participantes por fora.',
-    '- Compras, gift cards e orçamento não têm ferramenta aqui: responda em 1-2 frases dizendo que esse relatório é consultado nas telas do app, sem tentar calcular ou estimar nada.',
+    '- Use get_purchase_status para consultar a lista de compras e saldo de gift cards, get_budget_summary para o resumo do orçamento e gastos por categoria, e suggest_gap_activities para encontrar janelas livres no roteiro e sugerir atividades próximas.',
     '- Se a pergunta não for sobre a viagem, responda brevemente e redirecione de forma leve para o assunto da viagem.',
     '- Para clima, eventos, horário de funcionamento ou qualquer coisa que não esteja nos dados da viagem, use web_search e resuma em 1-2 frases — nunca invente esse tipo de informação.',
   ].join('\n');
@@ -221,10 +239,10 @@ Deno.serve(async request => {
         timeZone,
         // Sem telefone no web: identifica a pendência de confirmação por usuário.
         senderPhone: `web:${user.id}`,
-        // Só usados por get_directions/reschedule, ambos fora do subconjunto exposto aqui.
+        // Sem fan-out de WhatsApp no web — phoneNumberId fica vazio.
         phoneNumberId: '',
         metaAccessToken: '',
-        googleMapsApiKey: null,
+        googleMapsApiKey: Deno.env.get('GOOGLE_MAPS_API_KEY') ?? null,
         geminiApiKey,
         geminiModel: resolveGeminiModel(aiConfigRes.data?.model_name),
         callerRole: membership.role,

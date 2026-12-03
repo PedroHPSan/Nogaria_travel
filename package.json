@@ -6,7 +6,12 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "lint": "oxlint",
+    "lint": "oxlint && npm run lint:layers && npm run migrations:check",
+    "lint:layers": "node scripts/check-layer-boundaries.mjs",
+    "migrations:check": "node scripts/check-migrations.mjs",
+    "db:push": "supabase db push --linked",
+    "db:diff": "supabase db diff --local",
+    "db:types": "supabase gen types typescript --local > src/types/supabase.generated.ts",
     "test": "vitest run",
     "test:isolation": "vitest run --config vitest.isolation.config.ts",
     "preview": "vite preview",

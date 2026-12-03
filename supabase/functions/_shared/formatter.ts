@@ -48,6 +48,11 @@ export interface DigestParkStatus {
   attractions: { title: string; status: 'OPERATING' | 'DOWN' | 'CLOSED' | 'REFURBISHMENT' }[];
 }
 
+export interface DigestFirstLegTransit {
+  durationMinutes: number;
+  activityTitle: string;
+}
+
 const CATEGORY_EMOJI: Record<string, string> = {
   flight: '✈️',
   hotel: '🏨',
@@ -101,6 +106,21 @@ export function formatParkStatusLine(status: DigestParkStatus): string | null {
   return `🎢 ${status.park} hoje:${hours}.${flaggedText}`;
 }
 
+/**
+ * Linha curta de deslocamento da hospedagem até a primeira atividade do dia,
+ * omitida (retorna null) quando indisponível ou inválida.
+ */
+export function formatFirstActivityTransitLine(
+  transit: DigestFirstLegTransit | null | undefined,
+): string | null {
+  if (!transit || !Number.isFinite(transit.durationMinutes) || transit.durationMinutes <= 0) {
+    return null;
+  }
+  const title = typeof transit.activityTitle === 'string' ? transit.activityTitle.trim() : '';
+  if (!title) return null;
+  return `🚗 ~${Math.round(transit.durationMinutes)} min até a primeira atividade (${title})`;
+}
+
 function formatItemLine(item: DigestItineraryItem, child: DigestChild | null): string {
   const timeRange = item.time_end ? `${item.time_start}–${item.time_end}` : item.time_start;
   let line = `🔹 ${categoryEmoji(item.category)} *${timeRange}* • ${item.title}`;
@@ -133,8 +153,22 @@ export function formatDailyDigest(input: {
   weather?: DigestWeather | null;
   /** Horário/status do parque predominante do dia (themeparks.wiki); ausente/null não aparece — mesma filosofia do clima. */
   parkStatus?: DigestParkStatus | null;
+  /** Tempo estimado da hospedagem até a primeira atividade do dia (Google Routes); ausente/null não aparece. */
+  firstActivityTransit?: DigestFirstLegTransit | null;
 }): string {
-  const { tripTitle, dateIso, items, tasksDueSoon, nextFlight, child, timezone, mode = 'today', weather, parkStatus } = input;
+  const {
+    tripTitle,
+    dateIso,
+    items,
+    tasksDueSoon,
+    nextFlight,
+    child,
+    timezone,
+    mode = 'today',
+    weather,
+    parkStatus,
+    firstActivityTransit,
+  } = input;
   const isTomorrow = mode === 'tomorrow';
 
   const lines: string[] = [];
@@ -149,6 +183,8 @@ export function formatDailyDigest(input: {
     const line = formatParkStatusLine(parkStatus);
     if (line) lines.push(line);
   }
+  const transitLine = formatFirstActivityTransitLine(firstActivityTransit);
+  if (transitLine) lines.push(transitLine);
   lines.push('');
 
   if (items.length === 0) {

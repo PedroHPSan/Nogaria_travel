@@ -9,10 +9,15 @@ import {
   resolveExchangeRate,
   type DigestMode,
 } from '../_shared/tripContext.ts';
-import { formatDailyDigest, formatBudgetCheckinMessage } from '../_shared/formatter.ts';
+import {
+  formatDailyDigest,
+  formatBudgetCheckinMessage,
+  type DigestFirstLegTransit,
+} from '../_shared/formatter.ts';
 import { fetchDailyWeather, weatherPointForDay } from '../_shared/weather.ts';
 import { fetchParkDayStatus } from '../_shared/parkStatus.ts';
 import { formatConditionsAlertMessage, selectConditionAlerts } from '../_shared/conditionsAlert.ts';
+import { computeRoute } from '../_shared/maps.ts';
 
 const CONDITIONS_ALERT_COOLDOWN_HOURS = 12;
 
@@ -28,74 +33,144 @@ const json = (body: unknown, status = 200) =>
  * cadastrado. Disparado por pg_cron (header x-cron-secret) ou manualmente via
  * curl; roda 1x/hora, resolveDigestTriggers decide o que (não) enviar.
  */
-Deno.serve(async request => {
-  if (request.method !== 'POST') return json({ error: 'Método não suportado.' }, 405);
+if (typeof Deno !== 'undefined' && typeof Deno.serve === 'function') {
+  Deno.serve(async request => {
+    if (request.method !== 'POST') return json({ error: 'Método não suportado.' }, 405);
 
-  const cronSecret = Deno.env.get('CRON_SECRET');
-  if (!cronSecret || request.headers.get('x-cron-secret') !== cronSecret) {
-    return json({ error: 'Não autorizado.' }, 401);
-  }
-
-  const metaToken = Deno.env.get('META_WA_TOKEN');
-  if (!metaToken) return json({ error: 'META_WA_TOKEN não configurado.' }, 500);
-
-  const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
-  if (!serviceKey) return json({ error: 'Service role key ausente no servidor.' }, 500);
-  const supabase = createClient(Deno.env.get('SUPABASE_URL')!, serviceKey);
-
-  const { data: configs, error } = await supabase
-    .from('whatsapp_configs')
-    .select('tenant_id, phone_number_id, digest_time, evening_digest_time, timezone, quiet_hours_start, quiet_hours_end')
-    .eq('enabled', true);
-  if (error) return json({ error: `Erro ao carregar configs: ${error.message}` }, 500);
-
-  // Disparo manual de teste: ignora a checagem de hora/janela (mesma auth do cron).
-  // ?mode=tomorrow força a prévia noturna em vez do digest de hoje.
-  const forceSend = request.headers.get('x-force-send') === cronSecret;
-  const url = new URL(request.url);
-  const dateOverride = forceSend ? url.searchParams.get('date') : null;
-  const forceMode: DigestMode = forceSend && url.searchParams.get('mode') === 'tomorrow' ? 'tomorrow' : 'today';
-
-  const now = new Date();
-  const summary: Record<string, string> = {};
-
-  for (const config of configs ?? []) {
-    const todayIso = dateOverride ?? localDateIso(now, config.timezone);
-    const localHour = new Intl.DateTimeFormat('en-US', {
-      timeZone: config.timezone,
-      hour: '2-digit',
-      hour12: false,
-    }).format(now);
-
-    // Roda em TODA execução horária, independente de digest_time — é o que
-    // permite avisar de chuva/parque fechado antes do organizador sair de
-    // manhã, sem depender de um cron dedicado (ver conditionsAlert.ts).
-    const conditionsResult = await checkConditionsAlert(supabase, config, todayIso, now, metaToken);
-    if (conditionsResult) summary[`${config.tenant_id}:conditions`] = conditionsResult;
-
-    const triggers = forceSend
-      ? [{ mode: forceMode, dateIso: forceMode === 'tomorrow' ? addDaysIso(todayIso, 1) : todayIso }]
-      : resolveDigestTriggers({
-          localHour,
-          todayIso,
-          digestTime: String(config.digest_time),
-          eveningDigestTime: String(config.evening_digest_time),
-        });
-
-    if (triggers.length === 0) {
-      summary[config.tenant_id] = `skipped:hora-local ${localHour} não bate com digest_time nem evening_digest_time`;
-      continue;
+    const cronSecret = Deno.env.get('CRON_SECRET');
+    if (!cronSecret || request.headers.get('x-cron-secret') !== cronSecret) {
+      return json({ error: 'Não autorizado.' }, 401);
     }
 
-    const results: string[] = [];
-    for (const trigger of triggers) {
-      results.push(await sendDigestForTrigger(supabase, config, trigger, metaToken));
+    const metaToken = Deno.env.get('META_WA_TOKEN');
+    if (!metaToken) return json({ error: 'META_WA_TOKEN não configurado.' }, 500);
+
+    const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+    if (!serviceKey) return json({ error: 'Service role key ausente no servidor.' }, 500);
+    const supabase = createClient(Deno.env.get('SUPABASE_URL')!, serviceKey);
+
+    const { data: configs, error } = await supabase
+      .from('whatsapp_configs')
+      .select('tenant_id, phone_number_id, digest_time, evening_digest_time, timezone, quiet_hours_start, quiet_hours_end')
+      .eq('enabled', true);
+    if (error) return json({ error: `Erro ao carregar configs: ${error.message}` }, 500);
+
+    // Disparo manual de teste: ignora a checagem de hora/janela (mesma auth do cron).
+    // ?mode=tomorrow força a prévia noturna em vez do digest de hoje.
+    const forceSend = request.headers.get('x-force-send') === cronSecret;
+    const url = new URL(request.url);
+    const dateOverride = forceSend ? url.searchParams.get('date') : null;
+    const forceMode: DigestMode = forceSend && url.searchParams.get('mode') === 'tomorrow' ? 'tomorrow' : 'today';
+
+    const now = new Date();
+    const summary: Record<string, string> = {};
+
+    for (const config of configs ?? []) {
+      const todayIso = dateOverride ?? localDateIso(now, config.timezone);
+      const localHour = new Intl.DateTimeFormat('en-US', {
+        timeZone: config.timezone,
+        hour: '2-digit',
+        hour12: false,
+      }).format(now);
+
+      // Roda em TODA execução horária, independente de digest_time — é o que
+      // permite avisar de chuva/parque fechado antes do organizador sair de
+      // manhã, sem depender de um cron dedicado (ver conditionsAlert.ts).
+      const conditionsResult = await checkConditionsAlert(supabase, config, todayIso, now, metaToken);
+      if (conditionsResult) summary[`${config.tenant_id}:conditions`] = conditionsResult;
+
+      const triggers = forceSend
+        ? [{ mode: forceMode, dateIso: forceMode === 'tomorrow' ? addDaysIso(todayIso, 1) : todayIso }]
+        : resolveDigestTriggers({
+            localHour,
+            todayIso,
+            digestTime: String(config.digest_time),
+            eveningDigestTime: String(config.evening_digest_time),
+          });
+
+      if (triggers.length === 0) {
+        summary[config.tenant_id] = `skipped:hora-local ${localHour} não bate com digest_time nem evening_digest_time`;
+        continue;
+      }
+
+      const results: string[] = [];
+      for (const trigger of triggers) {
+        results.push(await sendDigestForTrigger(supabase, config, trigger, metaToken));
+      }
+      summary[config.tenant_id] = results.join(' | ');
     }
-    summary[config.tenant_id] = results.join(' | ');
+
+    return json({ summary });
+  });
+}
+
+/**
+ * Calcula o tempo estimado de deslocamento (de carro) da hospedagem ativa na
+ * data até a primeira atividade real do dia (ignorando hotel/descanso).
+ * Best-effort: qualquer ausência de chave, hospedagem, destino ou falha na API
+ * retorna null sem bloquear o envio do digest.
+ */
+export async function resolveFirstActivityTransit(
+  supabase: SupabaseClient,
+  input: {
+    tripId: string;
+    dateIso: string;
+    items: Record<string, unknown>[];
+    googleMapsApiKey: string | null;
+    routeFn?: typeof computeRoute;
+  },
+): Promise<DigestFirstLegTransit | null> {
+  if (!input.googleMapsApiKey || input.items.length === 0) return null;
+
+  const firstItem = input.items.find(i => i.category !== 'hotel' && i.category !== 'rest');
+  const title = firstItem?.title ? String(firstItem.title).trim() : '';
+  if (!firstItem || !title) return null;
+
+  const { data: acc, error } = await supabase
+    .from('accommodations')
+    .select('name, address, place_id')
+    .eq('trip_id', input.tripId)
+    .lte('check_in', input.dateIso)
+    .gte('check_out', input.dateIso)
+    .limit(1)
+    .maybeSingle();
+
+  if (error || !acc) return null;
+
+  const origin = {
+    text: acc.address ? `${acc.name}, ${acc.address}` : String(acc.name),
+    placeId: (acc.place_id as string | null) ?? null,
+  };
+  const destinationText = String(
+    firstItem.location || [firstItem.park, firstItem.city].filter(Boolean).join(', ') || title,
+  );
+  const destination = {
+    text: destinationText,
+    placeId: (firstItem.place_id as string | null) ?? null,
+  };
+
+  let route: Awaited<ReturnType<typeof computeRoute>>;
+  try {
+    route = await (input.routeFn ?? computeRoute)({
+      apiKey: input.googleMapsApiKey,
+      origin,
+      destination,
+      travelMode: 'driving',
+    });
+  } catch (err) {
+    console.warn('[daily-digest] Falha ao calcular rota para primeira atividade:', err);
+    return null;
   }
 
-  return json({ summary });
-});
+  if (!route || !Number.isFinite(route.durationSeconds) || route.durationSeconds <= 0) {
+    return null;
+  }
+
+  return {
+    durationMinutes: Math.max(1, Math.round(route.durationSeconds / 60)),
+    activityTitle: title,
+  };
+}
 
 async function sendDigestForTrigger(
   supabase: SupabaseClient,
@@ -141,6 +216,13 @@ async function sendDigestForTrigger(
         })
       : null;
 
+    const firstActivityTransit = await resolveFirstActivityTransit(supabase, {
+      tripId: ctx.trip.id,
+      dateIso,
+      items: ctx.todayItems,
+      googleMapsApiKey: Deno.env.get('GOOGLE_MAPS_API_KEY') ?? null,
+    });
+
     const text = formatDailyDigest({
       tripTitle: ctx.trip.title,
       dateIso,
@@ -175,6 +257,7 @@ async function sendDigestForTrigger(
       timezone: config.timezone,
       weather,
       parkStatus,
+      firstActivityTransit,
     });
 
     const recipients = ctx.participants.filter((p: { whatsapp_phone: string | null }) => p.whatsapp_phone);

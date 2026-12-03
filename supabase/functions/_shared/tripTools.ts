@@ -5,6 +5,7 @@
 import { READ_TOOL_HANDLERS } from './tools/readTools.ts';
 import { ITINERARY_WRITE_HANDLERS } from './tools/itineraryWriteTools.ts';
 import { DOCUMENT_AND_FINANCE_HANDLERS } from './tools/documentAndFinanceTools.ts';
+import { FINANCE_AND_PLACES_HANDLERS } from './tools/financeAndPlacesTools.ts';
 import type { ToolContext, ToolHandler } from './tools/types.ts';
 
 export { TOOL_DECLARATIONS } from './tools/declarations.ts';
@@ -16,6 +17,7 @@ const TOOL_HANDLERS: Record<string, ToolHandler> = {
   ...READ_TOOL_HANDLERS,
   ...ITINERARY_WRITE_HANDLERS,
   ...DOCUMENT_AND_FINANCE_HANDLERS,
+  ...FINANCE_AND_PLACES_HANDLERS,
 };
 
 export function createToolExecutor(ctx: ToolContext): (name: string, args: Record<string, unknown>) => Promise<unknown> {
