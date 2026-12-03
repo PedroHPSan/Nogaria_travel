@@ -91,6 +91,51 @@ export function wrapUntrustedBlock(
   return `<${tag}>\n${safe}\n</${tag}>`;
 }
 
+export type ChatHistorySanitizeResult =
+  | { allowed: true; history: Array<{ role: 'user' | 'model'; text: string }> }
+  | {
+      allowed: false;
+      reason: 'prompt_injection' | 'off_topic_abuse' | 'invalid_length' | 'delimiter_spoofing';
+      userMessage: string;
+    };
+
+/**
+ * Sanitiza turnos recentes do histórico antes de reenviar ao LLM:
+ * - Turnos de usuário passam pela mesma avaliação determinística da mensagem atual.
+ * - Turnos do modelo têm delimitadores e prefixos de role neutralizados.
+ */
+export function sanitizeChatHistory(
+  rawHistory: unknown,
+  maxTurns = 10,
+  maxChars = 2000,
+): ChatHistorySanitizeResult {
+  if (!Array.isArray(rawHistory)) return { allowed: true, history: [] };
+
+  const validEntries = rawHistory.filter(
+    (entry): entry is { role?: unknown; text: string } =>
+      typeof entry === 'object' &&
+      entry !== null &&
+      typeof (entry as { text?: unknown }).text === 'string' &&
+      ((entry as { text: string }).text.trim().length > 0),
+  );
+
+  const history: Array<{ role: 'user' | 'model'; text: string }> = [];
+  for (const entry of validEntries.slice(-maxTurns)) {
+    if (entry.role === 'user') {
+      const res = evaluateUserMessageSecurity(entry.text.slice(0, maxChars));
+      if (!res.allowed) {
+        return { allowed: false, reason: res.reason, userMessage: res.userMessage };
+      }
+      history.push({ role: 'user', text: res.sanitizedText });
+    } else {
+      const safeText = sanitizeUntrustedText(entry.text, maxChars);
+      history.push({ role: 'model', text: safeText });
+    }
+  }
+
+  return { allowed: true, history };
+}
+
 /** Confirma magic bytes `%PDF-` no início do buffer (não confia apenas em mimeType/extensão). */
 export function hasValidPdfMagicBytes(bytes: Uint8Array): boolean {
   if (bytes.length < PDF_MAGIC_BYTES.length) return false;

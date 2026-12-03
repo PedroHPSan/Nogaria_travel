@@ -282,6 +282,11 @@ export function evaluateTenantAiBudget(input: {
   };
 }
 
+export const DEFAULT_AI_RPM_LIMIT = 15;
+export const DEFAULT_AI_RPD_LIMIT = 300;
+export const DEFAULT_TENANT_DAILY_TOKEN_LIMIT = 200_000;
+export const DEFAULT_TENANT_MONTHLY_BUDGET_USD = 25;
+
 /** Checagem unificada de RPM, RPD, tokens diários e orçamento mensal. */
 export function evaluateTenantAiGuardrails(input: {
   dailyTokenLimit: number | string | null | undefined;
@@ -310,6 +315,22 @@ export function evaluateTenantAiGuardrails(input: {
     };
   }
   return evaluateTenantAiBudget(input);
+}
+
+/**
+ * Variante estrita dos guardrails que aplica tetos padrão seguros sempre que
+ * um limite de tenant estiver ausente (`null`/`undefined`).
+ */
+export function evaluateStrictTenantAiGuardrails(
+  input: Parameters<typeof evaluateTenantAiGuardrails>[0],
+): GuardrailCheckResult {
+  return evaluateTenantAiGuardrails({
+    ...input,
+    dailyTokenLimit: input.dailyTokenLimit ?? DEFAULT_TENANT_DAILY_TOKEN_LIMIT,
+    monthlyBudgetUsd: input.monthlyBudgetUsd ?? DEFAULT_TENANT_MONTHLY_BUDGET_USD,
+    rpmLimit: input.rpmLimit ?? DEFAULT_AI_RPM_LIMIT,
+    rpdLimit: input.rpdLimit ?? DEFAULT_AI_RPD_LIMIT,
+  });
 }
 
 /** Calcula idade em anos completos na data de referência (`YYYY-MM-DD`). */

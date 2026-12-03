@@ -42,7 +42,7 @@ export async function stagePendingWrite(
       preview: input.preview,
       expires_at: new Date(Date.now() + EXPIRATION_MINUTES * 60_000).toISOString(),
     },
-    { onConflict: 'sender_phone' },
+    { onConflict: 'tenant_id,trip_id,sender_phone' },
   );
   if (error) throw new Error(`Erro ao registrar confirmação pendente: ${error.message}`);
 }
@@ -55,11 +55,13 @@ export async function stagePendingWrite(
  */
 export async function consumePendingWrite(
   supabase: SupabaseClient,
-  input: { senderPhone: string; toolName: string },
+  input: { tenantId: string; tripId: string; senderPhone: string; toolName: string },
 ): Promise<Record<string, unknown> | null> {
   const { data, error } = await supabase
     .from('pending_writes')
     .select('id, payload, expires_at')
+    .eq('tenant_id', input.tenantId)
+    .eq('trip_id', input.tripId)
     .eq('sender_phone', input.senderPhone)
     .eq('tool_name', input.toolName)
     .maybeSingle();

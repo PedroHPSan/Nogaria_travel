@@ -90,17 +90,37 @@ describe('buildVoucherPreview', () => {
 });
 
 describe('create_flight_from_document — segunda fase', () => {
-  const ctx = (supabase: ReturnType<typeof createTestSupabase>) => ({
+  const organizer = {
+    id: 'p1',
+    full_name: 'Pedro',
+    nickname: 'Pedro',
+    is_minor: false,
+    height_cm: 180,
+    whatsapp_phone: '5511999990001',
+    can_manage_itinerary: true,
+    can_manage_budget: false,
+  };
+  const member = {
+    ...organizer,
+    id: 'p2',
+    full_name: 'Débora',
+    nickname: 'Dé',
+    whatsapp_phone: '5511999990002',
+    can_manage_itinerary: false,
+  };
+
+  const ctx = (supabase: ReturnType<typeof createTestSupabase>, senderPhone = '5511999990001') => ({
     supabase,
     tenantId: 't1',
     tripId: 'trip1',
     todayIso: '2026-09-06',
-    participants: [],
+    participants: [organizer, member],
     timeZone: 'America/New_York',
-    senderPhone: '5511999990001',
+    senderPhone,
     phoneNumberId: 'pn1',
     metaAccessToken: 'token',
     googleMapsApiKey: null,
+    geminiApiKey: null,
     geminiModel: 'gemini-3.8-flash',
   });
 
@@ -124,7 +144,15 @@ describe('create_flight_from_document — segunda fase', () => {
     };
     const supabase = createTestSupabase({
       flights: [],
-      pending_writes: [{ id: 'pw1', sender_phone: '5511999990001', tool_name: 'create_flight_from_document', payload, expires_at: new Date(Date.now() + 60_000).toISOString() }],
+      pending_writes: [{
+        id: 'pw1',
+        tenant_id: 't1',
+        trip_id: 'trip1',
+        sender_phone: '5511999990001',
+        tool_name: 'create_flight_from_document',
+        payload,
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      }],
     });
     const result = (await createToolExecutor(ctx(supabase))('create_flight_from_document', { confirm: true })) as { created: boolean; kind: string };
     expect(result).toMatchObject({ created: true, kind: 'flight' });
@@ -135,5 +163,38 @@ describe('create_flight_from_document — segunda fase', () => {
 
     const pending = (await new Promise(r => supabase.from('pending_writes').then(r))) as { data: unknown[] };
     expect(pending.data).toEqual([]);
+  });
+
+  it('participante sem can_manage_itinerary não consegue confirmar voucher pendente', async () => {
+    const payload = {
+      airline: 'Azul', flight_number: 'AD8702', origin_airport: 'VCP', destination_airport: 'MCO',
+      departure_time: '2026-09-06T02:55:00.000Z', arrival_time: '2026-09-06T10:40:00.000Z',
+      booking_code: 'XK7P2Q', passenger_ids: ['p2'], summary: 'Voo Azul AD8702',
+    };
+    const supabase = createTestSupabase({
+      flights: [],
+      pending_writes: [{
+        id: 'pw-unauth',
+        tenant_id: 't1',
+        trip_id: 'trip1',
+        sender_phone: member.whatsapp_phone,
+        tool_name: 'create_flight_from_document',
+        payload,
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      }],
+    });
+
+    const result = (await createToolExecutor(ctx(supabase, member.whatsapp_phone))('create_flight_from_document', { confirm: true })) as {
+      allowed: boolean;
+      message: string;
+    };
+    expect(result.allowed).toBe(false);
+    expect(result.message).toContain('can_manage_itinerary');
+
+    const flights = (await new Promise(r => supabase.from('flights').then(r))) as { data: unknown[] };
+    expect(flights.data).toEqual([]);
+
+    const pending = (await new Promise(r => supabase.from('pending_writes').then(r))) as { data: unknown[] };
+    expect(pending.data).toHaveLength(1);
   });
 });

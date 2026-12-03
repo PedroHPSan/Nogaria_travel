@@ -241,6 +241,128 @@ describe.skipIf(!configured)('isolamento entre tenants (RLS)', () => {
     expect(stillThere).not.toBeNull();
   });
 
+  it('ai_provider_configs exige admin, ai_usage_logs é append-only e viewer não grava viagem', async () => {
+    // 1. ai_provider_configs: create_tenant_with_owner já cria config padrão; não-admin não pode alterar.
+    const { data: cfgA, error: cfgReadErr } = await a.client
+      .from('ai_provider_configs')
+      .select('id, provider, model_name')
+      .eq('tenant_id', a.tenantId);
+    expect(cfgReadErr).toBeNull();
+    expect(cfgA?.length).toBeGreaterThanOrEqual(1);
+
+    const vEmail = `isolation-${run}-viewer@example.com`;
+    const { error: viewerInviteErr } = await a.client
+      .from('tenant_invites')
+      .insert({ tenant_id: a.tenantId, email: vEmail, role: 'viewer' });
+    expect(viewerInviteErr).toBeNull();
+
+    const viewer = await createUser(admin, 'viewer');
+    createdUserIds.push(viewer.userId);
+    const viewerClient = await signIn(viewer.email);
+
+    // Viewer pode ler config do próprio tenant, mas não pode inserir/atualizar/apagar.
+    const { data: viewerCfg } = await viewerClient
+      .from('ai_provider_configs')
+      .select('id')
+      .eq('tenant_id', a.tenantId);
+    expect(viewerCfg?.length).toBeGreaterThanOrEqual(1);
+
+    const { error: viewerInsertCfgErr } = await viewerClient.from('ai_provider_configs').insert({
+      tenant_id: a.tenantId,
+      provider: 'anthropic',
+      model_name: 'claude-sonnet-4-5',
+      is_active: true,
+      is_default: false,
+      daily_token_limit: 999999,
+      monthly_budget_usd: 100,
+      temperature: 0.5,
+    });
+    expect(viewerInsertCfgErr).not.toBeNull();
+
+    const { data: viewerUpdatedCfg } = await viewerClient
+      .from('ai_provider_configs')
+      .update({ daily_token_limit: 999999 })
+      .eq('id', cfgA![0].id)
+      .select('id');
+    expect(viewerUpdatedCfg ?? []).toEqual([]);
+
+    // 2. ai_usage_logs: append-only (sem UPDATE/DELETE para authenticated, nem para admin).
+    const { data: ownLog, error: logInsertErr } = await a.client
+      .from('ai_usage_logs')
+      .insert({
+        tenant_id: a.tenantId,
+        user_name: a.email,
+        function_name: 'isolation_test',
+        provider: 'gemini',
+        model: 'gemini-3.8-flash',
+        tokens_input: 10,
+        tokens_output: 5,
+        estimated_cost_usd: 0.0001,
+      })
+      .select('id, tokens_input')
+      .single();
+    expect(logInsertErr).toBeNull();
+
+    const { data: updatedLogs } = await a.client
+      .from('ai_usage_logs')
+      .update({ tokens_input: 0 })
+      .eq('id', ownLog!.id)
+      .select('id');
+    expect(updatedLogs ?? []).toEqual([]);
+
+    const { data: deletedLogs } = await a.client
+      .from('ai_usage_logs')
+      .delete()
+      .eq('id', ownLog!.id)
+      .select('id');
+    expect(deletedLogs ?? []).toEqual([]);
+
+    // 3. Viewer não grava em itinerary_items, tasks nem executa commit_planned_itinerary.
+    const { error: viewerItemErr } = await viewerClient.from('itinerary_items').insert({
+      trip_id: a.tripId,
+      date: '2027-01-11',
+      time_start: '09:00',
+      city: 'Teste',
+      title: 'Bloqueado para viewer',
+      category: 'tour',
+    });
+    expect(viewerItemErr).not.toBeNull();
+
+    const { error: viewerTaskErr } = await viewerClient.from('tasks').insert({
+      trip_id: a.tripId,
+      title: 'Tarefa bloqueada',
+      category: 'general',
+    });
+    expect(viewerTaskErr).not.toBeNull();
+
+    const { data: sessionA } = await admin
+      .from('itinerary_planning_sessions')
+      .insert({
+        tenant_id: a.tenantId,
+        trip_id: a.tripId,
+        created_by: a.userId,
+        mode: 'scratch',
+        status: 'awaiting_approval',
+        draft_items: [
+          {
+            draft_id: 'd-viewer-block',
+            date: '2027-01-11',
+            time_start: '10:00',
+            city: 'Teste',
+            title: 'Item de teste',
+            category: 'tour',
+          },
+        ],
+      })
+      .select('id')
+      .single();
+
+    const { error: commitErr } = await viewerClient.rpc('commit_planned_itinerary', {
+      p_session_id: sessionA!.id,
+    });
+    expect(commitErr).not.toBeNull();
+  });
+
   it('admin apaga o próprio tenant e a cascata leva mensagens e logs junto', async () => {
     const { error } = await b.client.rpc('delete_tenant', { p_tenant_id: b.tenantId });
     expect(error).toBeNull();

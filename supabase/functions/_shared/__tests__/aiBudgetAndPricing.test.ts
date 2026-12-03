@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  DEFAULT_AI_RPD_LIMIT,
+  DEFAULT_AI_RPM_LIMIT,
+  DEFAULT_TENANT_DAILY_TOKEN_LIMIT,
+  DEFAULT_TENANT_MONTHLY_BUDGET_USD,
   chatWithConfiguredProvider,
   estimateCostUsd,
+  evaluateStrictTenantAiGuardrails,
   evaluateTenantAiGuardrails,
   fallbackGeminiModels,
   summarizeAiUsageRows,
@@ -102,6 +107,67 @@ describe('aiProvider — pricing & guardrails', () => {
     expect(summary.requestsToday).toBe(2);
     expect(summary.tokensUsedToday).toBe(450);
     expect(summary.costUsdThisMonth).toBeCloseTo(0.08, 6);
+  });
+
+  it('evaluateStrictTenantAiGuardrails aplica tetos padrão quando limites do tenant são null/undefined', () => {
+    expect(
+      evaluateStrictTenantAiGuardrails({
+        dailyTokenLimit: null,
+        monthlyBudgetUsd: undefined,
+        tokensUsedToday: 0,
+        costUsdThisMonth: 0,
+        requestsLastMinute: DEFAULT_AI_RPM_LIMIT,
+        requestsToday: 1,
+        rpmLimit: null,
+        rpdLimit: undefined,
+      }),
+    ).toMatchObject({ allowed: false, reason: 'rpm_limit' });
+
+    expect(
+      evaluateStrictTenantAiGuardrails({
+        dailyTokenLimit: null,
+        monthlyBudgetUsd: null,
+        tokensUsedToday: 0,
+        costUsdThisMonth: 0,
+        requestsLastMinute: 0,
+        requestsToday: DEFAULT_AI_RPD_LIMIT,
+        rpmLimit: undefined,
+        rpdLimit: null,
+      }),
+    ).toMatchObject({ allowed: false, reason: 'rpd_limit' });
+
+    expect(
+      evaluateStrictTenantAiGuardrails({
+        dailyTokenLimit: null,
+        monthlyBudgetUsd: null,
+        tokensUsedToday: DEFAULT_TENANT_DAILY_TOKEN_LIMIT,
+        costUsdThisMonth: 0,
+      }),
+    ).toMatchObject({ allowed: false, reason: 'daily_token_limit' });
+
+    expect(
+      evaluateStrictTenantAiGuardrails({
+        dailyTokenLimit: null,
+        monthlyBudgetUsd: undefined,
+        tokensUsedToday: 1_000,
+        costUsdThisMonth: DEFAULT_TENANT_MONTHLY_BUDGET_USD,
+      }),
+    ).toMatchObject({ allowed: false, reason: 'monthly_budget_usd' });
+
+    expect(
+      evaluateStrictTenantAiGuardrails({
+        dailyTokenLimit: null,
+        monthlyBudgetUsd: null,
+        tokensUsedToday: 10_000,
+        costUsdThisMonth: 5,
+        requestsLastMinute: 1,
+        requestsToday: 10,
+      }),
+    ).toEqual({
+      allowed: true,
+      remainingBudgetUsd: DEFAULT_TENANT_MONTHLY_BUDGET_USD - 5,
+      remainingDailyTokens: DEFAULT_TENANT_DAILY_TOKEN_LIMIT - 10_000,
+    });
   });
 });
 

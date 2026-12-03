@@ -36,7 +36,7 @@ function searchStub(rows: Record<string, unknown>[]) {
 describe('confirm_itinerary_outcome', () => {
   it('outcome=done marca todos os participantes e não fica pendente de confirmação', async () => {
     const supabase = createTestSupabase(
-      { itinerary_items: [{ id: 'i1', title: 'Space Mountain', date: '2026-09-06', time_start: '10:00:00', participant_status: {} }] },
+      { itinerary_items: [{ id: 'i1', trip_id: 'trip1', title: 'Space Mountain', date: '2026-09-06', time_start: '10:00:00', participant_status: {} }] },
       searchStub([{ id: 'i1', title: 'Space Mountain', item_date: '2026-09-06', time_start: '10:00:00', score: 0.95 }]),
     );
     const executor = createToolExecutor(baseCtx(supabase));

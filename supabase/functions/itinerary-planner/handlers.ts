@@ -1,9 +1,10 @@
 import type { SupabaseClient } from 'jsr:@supabase/supabase-js@2';
+import { jsonWithCors } from '../_shared/cors.ts';
 import {
   chatWithConfiguredProvider,
   deriveAgeYears,
   estimateCostUsd,
-  evaluateTenantAiGuardrails,
+  evaluateStrictTenantAiGuardrails,
   extractDocumentWithConfiguredProvider,
   resolveProvider,
   summarizeAiUsageRows,
@@ -38,16 +39,9 @@ import {
 } from '../_shared/itineraryPlannerSchemas.ts';
 import { buildBlockPlannerSystemPrompt, buildBlockUserPrompt, PDF_ITINERARY_EXTRACTION_PROMPT } from './prompts.ts';
 
-export const CORS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-};
 const MAX_PDF_BYTES = 15 * 1024 * 1024;
 const PLANNER_RPM_LIMIT = 10;
 const PLANNER_RPD_LIMIT = 250;
-
-export const jsonResponse = (body: unknown, status = 200): Response =>
-  new Response(JSON.stringify(body), { status, headers: { ...CORS, 'Content-Type': 'application/json' } });
 
 export interface TripRow extends AuditTripInput {
   id: string;
@@ -61,6 +55,7 @@ export interface TenantAiContext {
   guardrail: GuardrailCheckResult;
   tokensUsedToday: number;
   costUsdThisMonth: number;
+  usageReadFailed: boolean;
 }
 
 export interface PlannerContext {
@@ -69,6 +64,8 @@ export interface PlannerContext {
   trip: TripRow;
   keys: ProviderApiKeys;
   aiCtx: TenantAiContext;
+  callerRole: string;
+  corsHeaders: Record<string, string>;
 }
 
 function toBase64(bytes: Uint8Array): string {
@@ -85,7 +82,12 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function applyProviderOverride(base: ProviderConfigRow, rawOverride: unknown): ProviderConfigRow {
+export function applyProviderOverride(
+  base: ProviderConfigRow,
+  rawOverride: unknown,
+  callerRole?: string | null,
+): ProviderConfigRow {
+  if (callerRole !== 'admin') return base;
   const override = parseProviderOverride(rawOverride);
   if (!override) return base;
   return {
@@ -114,10 +116,11 @@ export async function loadTenantAiContext(supabase: SupabaseClient, tenantId: st
       .gte('timestamp', monthStart),
   ]);
 
+  const usageReadFailed = Boolean(logsRes.error);
   if (logsRes.error) console.error('[itinerary-planner] Erro ao carregar ai_usage_logs:', { error: logsRes.error });
   const summary = summarizeAiUsageRows(logsRes.data ?? [], now);
   const cfg = cfgRes.data;
-  const guardrail = evaluateTenantAiGuardrails({
+  const guardrail = evaluateStrictTenantAiGuardrails({
     dailyTokenLimit: cfg?.daily_token_limit,
     monthlyBudgetUsd: cfg?.monthly_budget_usd,
     tokensUsedToday: summary.tokensUsedToday,
@@ -133,6 +136,7 @@ export async function loadTenantAiContext(supabase: SupabaseClient, tenantId: st
     guardrail,
     tokensUsedToday: summary.tokensUsedToday,
     costUsdThisMonth: summary.costUsdThisMonth,
+    usageReadFailed,
   };
 }
 
@@ -163,7 +167,7 @@ async function recordUsageLog(
   if (error) console.error('[itinerary-planner] Falha ao registrar ai_usage_logs:', { error });
 }
 
-function validateScratchFreeText(params: TripPlanningParams): Response | null {
+function validateScratchFreeText(params: TripPlanningParams, corsHeaders: Record<string, string>): Response | null {
   const freeTexts = [
     ...params.interests,
     ...(params.dietary_or_mobility_notes ? [params.dietary_or_mobility_notes] : []),
@@ -173,18 +177,18 @@ function validateScratchFreeText(params: TripPlanningParams): Response | null {
   for (const field of freeTexts) {
     if (!field.trim()) continue;
     const sec = evaluateUserMessageSecurity(field);
-    if (!sec.allowed) return jsonResponse({ error: sec.userMessage, code: sec.reason }, 400);
+    if (!sec.allowed) return jsonWithCors({ error: sec.userMessage, code: sec.reason }, corsHeaders, 400);
   }
   return null;
 }
 
-export function handleGetBudgetStatus(aiCtx: TenantAiContext): Response {
-  return jsonResponse({
+export function handleGetBudgetStatus(aiCtx: TenantAiContext, corsHeaders: Record<string, string>): Response {
+  return jsonWithCors({
     budget: aiCtx.guardrail,
     tokens_used_today: aiCtx.tokensUsedToday,
     cost_usd_this_month: Number(aiCtx.costUsdThisMonth.toFixed(4)),
     estimated_session_cost_usd: { scratch_per_block: 0.015, pdf_import: 0.03 },
-  });
+  }, corsHeaders);
 }
 
 export async function handleGetActiveSession(ctx: PlannerContext): Promise<Response> {
@@ -199,9 +203,9 @@ export async function handleGetActiveSession(ctx: PlannerContext): Promise<Respo
 
   if (error) {
     console.error('[itinerary-planner] Erro em get_active_session:', { error });
-    return jsonResponse({ error: 'Falha ao buscar sessão ativa.' }, 500);
+    return jsonWithCors({ error: 'Falha ao buscar sessão ativa.' }, ctx.corsHeaders, 500);
   }
-  return jsonResponse({ session: session ?? null });
+  return jsonWithCors({ session: session ?? null }, ctx.corsHeaders);
 }
 
 function buildInitialScratchFindings(params: TripPlanningParams): GrillingFinding[] {
@@ -222,12 +226,14 @@ function buildInitialScratchFindings(params: TripPlanningParams): GrillingFindin
 
 export async function handleStartScratch(ctx: PlannerContext, body: Record<string, unknown>): Promise<Response> {
   const params = parsePlanningParams(body.parameters);
-  if (!params) return jsonResponse({ error: 'Parâmetros de planejamento inválidos.' }, 400);
-  const secErr = validateScratchFreeText(params);
+  if (!params) return jsonWithCors({ error: 'Parâmetros de planejamento inválidos.' }, ctx.corsHeaders, 400);
+  const secErr = validateScratchFreeText(params, ctx.corsHeaders);
   if (secErr) return secErr;
 
-  const override = parseProviderOverride(body.provider_override ?? body.provider_config);
-  const effectiveConfig = applyProviderOverride(ctx.aiCtx.config, override);
+  const override = ctx.callerRole === 'admin'
+    ? parseProviderOverride(body.provider_override ?? body.provider_config)
+    : null;
+  const effectiveConfig = applyProviderOverride(ctx.aiCtx.config, override, ctx.callerRole);
   const initialFindings = buildInitialScratchFindings(params);
 
   const { data: session, error } = await ctx.supabase
@@ -246,9 +252,9 @@ export async function handleStartScratch(ctx: PlannerContext, body: Record<strin
 
   if (error) {
     console.error('[itinerary-planner] Erro ao iniciar start_scratch:', { error });
-    return jsonResponse({ error: 'Falha ao iniciar sessão de planejamento.' }, 500);
+    return jsonWithCors({ error: 'Falha ao iniciar sessão de planejamento.' }, ctx.corsHeaders, 500);
   }
-  return jsonResponse({ session, effective_provider: resolveProvider(effectiveConfig, ctx.keys) });
+  return jsonWithCors({ session, effective_provider: resolveProvider(effectiveConfig, ctx.keys) }, ctx.corsHeaders);
 }
 
 async function runPdfGrounding(
@@ -285,19 +291,23 @@ async function runPdfGrounding(
   }
 }
 
-async function loadAndValidatePdf(supabase: SupabaseClient, pdfPath: string): Promise<{ bytes: Uint8Array } | { error: Response }> {
+async function loadAndValidatePdf(
+  supabase: SupabaseClient,
+  pdfPath: string,
+  corsHeaders: Record<string, string>,
+): Promise<{ bytes: Uint8Array } | { error: Response }> {
   const { data: fileBlob, error: dlError } = await supabase.storage.from('trip-documents-temp').download(pdfPath);
-  if (dlError || !fileBlob) return { error: jsonResponse({ error: 'Não foi possível ler o PDF enviado.' }, 404) };
+  if (dlError || !fileBlob) return { error: jsonWithCors({ error: 'Não foi possível ler o PDF enviado.' }, corsHeaders, 404) };
 
   const bytes = new Uint8Array(await fileBlob.arrayBuffer());
   if (bytes.byteLength > MAX_PDF_BYTES || !hasValidPdfMagicBytes(bytes)) {
     await supabase.storage.from('trip-documents-temp').remove([pdfPath]);
-    return { error: jsonResponse({ error: 'Arquivo inválido: envie um PDF válido de até 15 MB.' }, 400) };
+    return { error: jsonWithCors({ error: 'Arquivo inválido: envie um PDF válido de até 15 MB.' }, corsHeaders, 400) };
   }
   const pageCount = estimatePdfPageCount(bytes);
   if (pageCount > MAX_PDF_PAGES) {
     await supabase.storage.from('trip-documents-temp').remove([pdfPath]);
-    return { error: jsonResponse({ error: `O PDF excede o limite de ${MAX_PDF_PAGES} páginas (estimado: ${pageCount}).` }, 400) };
+    return { error: jsonWithCors({ error: `O PDF excede o limite de ${MAX_PDF_PAGES} páginas (estimado: ${pageCount}).` }, corsHeaders, 400) };
   }
   return { bytes };
 }
@@ -340,21 +350,21 @@ async function auditAndSavePdfSession(
 
   if (insertErr) {
     console.error('[itinerary-planner] Erro ao salvar sessão import_pdf:', { error: insertErr });
-    return jsonResponse({ error: 'Falha ao salvar sessão de importação.' }, 500);
+    return jsonWithCors({ error: 'Falha ao salvar sessão de importação.' }, ctx.corsHeaders, 500);
   }
-  return jsonResponse({ session });
+  return jsonWithCors({ session }, ctx.corsHeaders);
 }
 
 export async function handleImportPdf(ctx: PlannerContext, body: Record<string, unknown>): Promise<Response> {
   const pdfPath = typeof body.pdf_storage_path === 'string' ? body.pdf_storage_path.trim() : '';
-  if (!pdfPath.startsWith(`${ctx.trip.tenant_id}/`)) return jsonResponse({ error: 'Caminho do PDF inválido para este tenant.' }, 403);
-  if (!ctx.keys.geminiApiKey && !ctx.keys.claudeApiKey) return jsonResponse({ error: 'Nenhuma chave de API de IA configurada no servidor.' }, 500);
+  if (!pdfPath.startsWith(`${ctx.trip.tenant_id}/`)) return jsonWithCors({ error: 'Caminho do PDF inválido para este tenant.' }, ctx.corsHeaders, 403);
+  if (!ctx.keys.geminiApiKey && !ctx.keys.claudeApiKey) return jsonWithCors({ error: 'Nenhuma chave de API de IA configurada no servidor.' }, ctx.corsHeaders, 500);
 
-  const loaded = await loadAndValidatePdf(ctx.supabase, pdfPath);
+  const loaded = await loadAndValidatePdf(ctx.supabase, pdfPath, ctx.corsHeaders);
   if ('error' in loaded) return loaded.error;
 
   const extractedRes = await extractDocumentWithConfiguredProvider({
-    config: applyProviderOverride(ctx.aiCtx.config, body.provider_override ?? body.provider_config),
+    config: applyProviderOverride(ctx.aiCtx.config, body.provider_override ?? body.provider_config, ctx.callerRole),
     keys: ctx.keys,
     mimeType: 'application/pdf',
     base64: toBase64(loaded.bytes),
@@ -373,12 +383,15 @@ export async function handleImportPdf(ctx: PlannerContext, body: Record<string, 
 
   const parsedExtraction = parsePdfExtractedItinerary(extractedRes.json);
   if (!parsedExtraction || parsedExtraction.items.length === 0) {
-    return jsonResponse({ error: 'O PDF não contém um itinerário identificável ou está ilegível.' }, 422);
+    return jsonWithCors({ error: 'O PDF não contém um itinerário identificável ou está ilegível.' }, ctx.corsHeaders, 422);
   }
   return auditAndSavePdfSession(ctx, { pdfPath, saveToDocs: Boolean(body.save_pdf_to_documents), parsedExtraction, extractedRes });
 }
 
-function parseGrillingDecisionsInput(rawDecisions: unknown): { decisions: Array<{ finding_id: string; decision: GrillingDecision; user_note?: string }> } | { error: Response } {
+function parseGrillingDecisionsInput(
+  rawDecisions: unknown,
+  corsHeaders: Record<string, string>,
+): { decisions: Array<{ finding_id: string; decision: GrillingDecision; user_note?: string }> } | { error: Response } {
   const list = Array.isArray(rawDecisions) ? rawDecisions : [];
   const decisions: Array<{ finding_id: string; decision: GrillingDecision; user_note?: string }> = [];
   for (const d of list) {
@@ -388,7 +401,7 @@ function parseGrillingDecisionsInput(rawDecisions: unknown): { decisions: Array<
     let note: string | undefined;
     if (typeof entry.user_note === 'string' && entry.user_note.trim()) {
       const sec = evaluateUserMessageSecurity(entry.user_note);
-      if (!sec.allowed) return { error: jsonResponse({ error: sec.userMessage, code: sec.reason }, 400) };
+      if (!sec.allowed) return { error: jsonWithCors({ error: sec.userMessage, code: sec.reason }, corsHeaders, 400) };
       note = sec.sanitizedText;
     }
     const dec: GrillingDecision =
@@ -402,9 +415,9 @@ export async function handleAnswerGrilling(ctx: PlannerContext, body: Record<str
   const sessionId = typeof body.session_id === 'string' ? body.session_id : '';
   const { data: session } = await ctx.supabase
     .from('itinerary_planning_sessions').select('*').eq('id', sessionId).eq('trip_id', ctx.trip.id).maybeSingle();
-  if (!session) return jsonResponse({ error: 'Sessão não encontrada.' }, 404);
+  if (!session) return jsonWithCors({ error: 'Sessão não encontrada.' }, ctx.corsHeaders, 404);
 
-  const parsedDec = parseGrillingDecisionsInput(body.decisions);
+  const parsedDec = parseGrillingDecisionsInput(body.decisions, ctx.corsHeaders);
   if ('error' in parsedDec) return parsedDec.error;
 
   const [{ data: participants }, { data: existingItems }] = await Promise.all([
@@ -434,9 +447,9 @@ export async function handleAnswerGrilling(ctx: PlannerContext, body: Record<str
 
   if (error) {
     console.error('[itinerary-planner] Erro em answer_grilling:', { error });
-    return jsonResponse({ error: 'Erro ao atualizar decisões do Grilling.' }, 500);
+    return jsonWithCors({ error: 'Erro ao atualizar decisões do Grilling.' }, ctx.corsHeaders, 500);
   }
-  return jsonResponse({ session: updated, pending_empty_dates: applied.pendingEmptyDates });
+  return jsonWithCors({ session: updated, pending_empty_dates: applied.pendingEmptyDates }, ctx.corsHeaders);
 }
 
 async function loadBlockContext(ctx: PlannerContext, blockDates: string[]) {
@@ -476,13 +489,13 @@ export async function handleGenerateDraftBlock(ctx: PlannerContext, body: Record
   const blockDates = Array.isArray(body.block_dates)
     ? body.block_dates.filter((d): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)).slice(0, 3)
     : [];
-  if (blockDates.length === 0) return jsonResponse({ error: 'Informe de 1 a 3 datas válidas em block_dates.' }, 400);
+  if (blockDates.length === 0) return jsonWithCors({ error: 'Informe de 1 a 3 datas válidas em block_dates.' }, ctx.corsHeaders, 400);
 
   const { data: session } = await ctx.supabase
     .from('itinerary_planning_sessions').select('*').eq('id', sessionId).eq('trip_id', ctx.trip.id).maybeSingle();
-  if (!session) return jsonResponse({ error: 'Sessão não encontrada.' }, 404);
+  if (!session) return jsonWithCors({ error: 'Sessão não encontrada.' }, ctx.corsHeaders, 404);
   if (!ctx.keys.geminiApiKey && !ctx.keys.claudeApiKey) {
-    return jsonResponse({ error: 'Nenhuma chave de API de IA configurada no servidor.' }, 500);
+    return jsonWithCors({ error: 'Nenhuma chave de API de IA configurada no servidor.' }, ctx.corsHeaders, 500);
   }
 
   const params = parsePlanningParams(session.parameters) ?? { pace: 'balanced', interests: [], transport: 'mixed' };
@@ -491,12 +504,14 @@ export async function handleGenerateDraftBlock(ctx: PlannerContext, body: Record
     runBlockGrounding(ctx, query),
     loadBlockContext(ctx, blockDates),
   ]);
-  const savedOverride = (session.parameters as Record<string, unknown> | null)?.provider_override;
+  const savedOverride = ctx.callerRole === 'admin'
+    ? (session.parameters as Record<string, unknown> | null)?.provider_override
+    : undefined;
   const webFactsSummary = webRes.succeeded
     ? `${webRes.text}\nFontes: ${sanitizeUrlList(webRes.sources).join(', ')}`
     : 'Pesquisa web indisponível no momento — marque todos os itens como provenance="estimated" e time_is_estimated=true.';
   const llmRes = await chatWithConfiguredProvider({
-    config: applyProviderOverride(ctx.aiCtx.config, body.provider_override ?? body.provider_config ?? savedOverride),
+    config: applyProviderOverride(ctx.aiCtx.config, body.provider_override ?? body.provider_config ?? savedOverride, ctx.callerRole),
     keys: ctx.keys,
     systemPrompt: buildBlockPlannerSystemPrompt({ destination: ctx.trip.destination_main, startDate: ctx.trip.start_date, endDate: ctx.trip.end_date, currency: ctx.trip.currency_base, minorsSummary: blockCtx.minorsSummary }),
     history: [],
@@ -561,9 +576,9 @@ async function persistGeneratedBlock(
 
   if (error) {
     console.error('[itinerary-planner] Erro em generate_draft_block:', { error });
-    return jsonResponse({ error: 'Falha ao salvar bloco gerado.' }, 500);
+    return jsonWithCors({ error: 'Falha ao salvar bloco gerado.' }, ctx.corsHeaders, 500);
   }
-  return jsonResponse({ session: updated, block_items_count: validatedBlockItems.length });
+  return jsonWithCors({ session: updated, block_items_count: validatedBlockItems.length }, ctx.corsHeaders);
 }
 
 async function archiveCommittedPdf(
@@ -585,12 +600,11 @@ async function archiveCommittedPdf(
     console.error('[itinerary-planner] Falha ao enviar PDF para trip-documents:', { error: upError });
     return;
   }
-  const { data: urlData } = supabase.storage.from('trip-documents').getPublicUrl(targetPath);
   const { error: docErr } = await supabase.from('documents').insert({
     trip_id: tripId,
     title: 'Roteiro Importado via IA (PDF)',
     category: 'ticket',
-    file_url: urlData.publicUrl,
+    file_url: 'storage://trip-documents/' + targetPath,
     file_size: formatFileSize(blob.size),
     notes: `Importado via Planejador IA (sessão ${sessionId})`,
   });
@@ -605,10 +619,10 @@ export async function handleCommitDraft(ctx: PlannerContext, body: Record<string
     .eq('id', sessionId)
     .eq('trip_id', ctx.trip.id)
     .maybeSingle();
-  if (!session) return jsonResponse({ error: 'Sessão não encontrada.' }, 404);
+  if (!session) return jsonWithCors({ error: 'Sessão não encontrada.' }, ctx.corsHeaders, 404);
 
   const { data: rpcResult, error: rpcErr } = await ctx.supabase.rpc('commit_planned_itinerary', { p_session_id: sessionId });
-  if (rpcErr) return jsonResponse({ error: rpcErr.message }, 400);
+  if (rpcErr) return jsonWithCors({ error: rpcErr.message }, ctx.corsHeaders, 400);
 
   if (session.pdf_storage_path) {
     try {
@@ -620,7 +634,7 @@ export async function handleCommitDraft(ctx: PlannerContext, body: Record<string
       if (rmErr) console.error('[itinerary-planner] Falha ao limpar PDF temporário:', { error: rmErr });
     }
   }
-  return jsonResponse({ committed: rpcResult });
+  return jsonWithCors({ committed: rpcResult }, ctx.corsHeaders);
 }
 
 export async function handleCancelSession(ctx: PlannerContext, body: Record<string, unknown>): Promise<Response> {
@@ -637,5 +651,5 @@ export async function handleCancelSession(ctx: PlannerContext, body: Record<stri
     const { error: rmErr } = await ctx.supabase.storage.from('trip-documents-temp').remove([session.pdf_storage_path]);
     if (rmErr) console.error('[itinerary-planner] Falha ao remover PDF no cancelamento:', { error: rmErr });
   }
-  return jsonResponse({ cancelled: true });
+  return jsonWithCors({ cancelled: true }, ctx.corsHeaders);
 }
