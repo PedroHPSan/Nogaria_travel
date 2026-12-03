@@ -331,7 +331,7 @@ function parseSingleDraftItem(entry: unknown, index: number): ItineraryDraftItem
   const { currency, notes } = normalizeDraftCurrency(item.currency, str(item.notes, 600) ?? undefined);
 
   return {
-    draft_id: str(item.draft_id, 64) ?? `draft-${index + 1}`,
+    draft_id: str(item.draft_id, 64) ?? `draft-${date}-${index + 1}`,
     date,
     time_start: timeStart.slice(0, 5),
     time_end: timeEnd,
