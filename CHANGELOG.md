@@ -10,6 +10,43 @@ no commit correspondente — ver "Versionamento" no `CLAUDE.md`.
 > "primeira versão" do produto — o app já estava em uso real pela família
 > (issues #18–#59, ver `roadmap-ia-issues-2026-09` na memória do projeto).
 
+## [1.8.0] - 2026-12-02
+
+### Adicionado
+- **Planejador de Roteiro por IA & Sabatina de PDFs (`itinerary-planner`):**
+  wizard completo no frontend (`AiItineraryWizardModal`) com dois modos —
+  geração do zero e auditoria ("sabatina") de PDFs enviados a bucket privado
+  temporário (`trip-documents-temp`), geração incremental por blocos de datas,
+  proveniência explícita por item (`pdf`, `web_search`, `user_input`,
+  `estimated`), auditor determinístico de conflitos de horário e elegibilidade
+  de menores (`itineraryAuditor.ts`), preview editável com aprovação humana e
+  commit transacional via RPC `commit_planned_itinerary`
+  (`20261202131500_itinerary_planning_sessions.sql`).
+- **Golden Set de Segurança & Smoke Tests:** suíte anti-injection, anti-XSS,
+  rejeição de `javascript:` URLs e preservação de proveniência
+  (`itinerarySecurityGoldenSet.test.ts`), além de smoke tests automatizados
+  para `TripWizard`, `TripModal` e `AiItineraryWizardModal`.
+
+### Corrigido
+- **Resiliência do Planejador IA em picos do Gemini:** fallback automático
+  intra-Gemini (`gemini-3.5-flash-lite` / `gemini-3.6-flash` /
+  `gemini-3.1-flash-lite`) em `aiProvider.ts`, degradação graciosa para
+  `provenance: 'estimated'` quando `groundedSearch` sofre rate-limit (`429`),
+  mapeamento sanitizado de erros HTTP (`429`/`503`/`504`) e `draft_id`
+  escopado por data para evitar chaves duplicadas entre blocos.
+- **Permissões e governança de IA:** alinhamento de checagens de organizador no
+  bot do WhatsApp (#62) e aplicação estrita de `daily_token_limit` e
+  `monthly_budget_usd` antes das chamadas aos provedores (#75, #91).
+
+### Alterado
+- **Arquitetura Core Puro + Adaptadores na Borda & Tipagem Estrita:** zero
+  ocorrências de `any` em produção (`src/` e `supabase/functions/`),
+  decomposição modular de `tripTools`, `itinerary-planner`,
+  `whatsapp-webhook`, `TripContext` e views principais (< 150 linhas por
+  componente extraído), declaração explícita das 10 Edge Functions em
+  `supabase/config.toml` e atualização da documentação (`README.md`,
+  `AGENTS.md`).
+
 ## [1.7.0] - 2026-11-30
 
 ### Alterado
