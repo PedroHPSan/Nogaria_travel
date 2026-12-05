@@ -20,7 +20,8 @@ const TripContext = createContext<TripContextType | undefined>(undefined);
 const STORAGE_KEY = 'ANTIGRAVITY_TRAVEL_PLATFORM_V1';
 
 export const TripProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { tenantMemberships, activeTenantId, activeTenant } = useAuth();
+  const { tenantMemberships, activeTenantId, activeTenant, activeRole, canWrite: authCanWrite } = useAuth();
+  const canWrite = authCanWrite ?? (activeRole !== null && activeRole !== 'viewer');
   const tenants = tenantMemberships.map(m => m.tenant);
   if (!activeTenant) {
     throw new Error('TripProvider rendered without an active tenant — it must be wrapped by AuthGate');
@@ -121,6 +122,7 @@ export const TripProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const value: TripContextType = {
     tenants,
     activeTenant,
+    canWrite,
     trips,
     activeTrip,
     ...currencyState,

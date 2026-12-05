@@ -1,5 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle } from 'lucide-react';
 import { BaseModal } from './BaseModal';
+import { useTrip } from '../../context/TripContext';
+import { todayLocalIso } from '../../services/dateUtils';
 import type { ItineraryItem, Participant } from '../../types/database.types';
 
 const ITINERARY_STATUS_OPTIONS: readonly ItineraryItem['status'][] = [
@@ -28,8 +31,15 @@ const CATEGORY_OPTIONS: { id: ItineraryItem['category']; label: string }[] = [
   { id: 'transit', label: '🚗 Deslocamento / Retirada' },
   { id: 'tour', label: '🗽 Passeio / Atração' },
   { id: 'rest', label: '💤 Pausa / Descanso Infantil' },
-  { id: 'event', label: '🎟️ Evento / Show' }
+  { id: 'event', label: '🎟️ Evento / Show' },
 ];
+
+function formatMinorsLabel(participants: Participant[]): string {
+  const minors = participants.filter(p => p.is_minor);
+  if (minors.length === 0) return 'Adequado para Crianças';
+  const summary = minors.map(p => `${p.nickname || p.full_name.split(' ')[0]} ${p.age}a`).join(', ');
+  return `Adequado para Crianças (${summary})`;
+}
 
 export const ItineraryModal: React.FC<ItineraryModalProps> = ({
   isOpen,
@@ -37,8 +47,13 @@ export const ItineraryModal: React.FC<ItineraryModalProps> = ({
   onSave,
   initialData,
   participants,
-  tripId
+  tripId,
 }) => {
+  const { activeTrip, participants: contextParticipants } = useTrip();
+  const effectiveParticipants = participants.length > 0 ? participants : contextParticipants;
+  const defaultCity = activeTrip?.destination_main || '';
+  const defaultDate = activeTrip?.start_date || todayLocalIso();
+
   const [date, setDate] = useState('');
   const [timeStart, setTimeStart] = useState('');
   const [timeEnd, setTimeEnd] = useState('');
@@ -58,10 +73,10 @@ export const ItineraryModal: React.FC<ItineraryModalProps> = ({
 
   useEffect(() => {
     if (initialData) {
-      setDate(initialData.date || '');
+      setDate(initialData.date || defaultDate);
       setTimeStart(initialData.time_start || '');
       setTimeEnd(initialData.time_end || '');
-      setCity(initialData.city || '');
+      setCity(initialData.city || defaultCity);
       setTitle(initialData.title || '');
       setCategory(initialData.category || 'park');
       setDescription(initialData.description || '');
@@ -74,29 +89,40 @@ export const ItineraryModal: React.FC<ItineraryModalProps> = ({
       setChildFriendly(initialData.child_friendly ?? true);
       setReminderMinutesBefore(initialData.reminder_minutes_before ?? '');
       setNotes(initialData.notes || '');
-    } else {
-      setDate('2026-09-03');
-      setTimeStart('09:00');
-      setTimeEnd('18:00');
-      setCity('Orlando');
-      setTitle('');
-      setCategory('park');
-      setDescription('');
-      setLocation('');
-      setSelectedParticipants(participants.map(p => p.id));
-      setEstimatedCost(0);
-      setStatus('planned');
-      setMinHeightCm('');
-      setMinAgeYears('');
-      setChildFriendly(true);
-      setReminderMinutesBefore('');
-      setNotes('');
+      return;
     }
-  }, [initialData, isOpen, participants]);
+    setDate(defaultDate);
+    setTimeStart('09:00');
+    setTimeEnd('18:00');
+    setCity(defaultCity);
+    setTitle('');
+    setCategory('park');
+    setDescription('');
+    setLocation('');
+    setSelectedParticipants(effectiveParticipants.map(p => p.id));
+    setEstimatedCost(0);
+    setStatus('planned');
+    setMinHeightCm('');
+    setMinAgeYears('');
+    setChildFriendly(true);
+    setReminderMinutesBefore('');
+    setNotes('');
+  }, [initialData, isOpen, effectiveParticipants, defaultCity, defaultDate]);
+
+  const heightWarnings = useMemo(() => {
+    const requiredCm = Number(minHeightCm);
+    if (minHeightCm === '' || !Number.isFinite(requiredCm) || requiredCm <= 0) return [];
+    return effectiveParticipants.filter(
+      p =>
+        (selectedParticipants.length === 0 || selectedParticipants.includes(p.id)) &&
+        typeof p.height_cm === 'number' &&
+        p.height_cm < requiredCm,
+    );
+  }, [effectiveParticipants, selectedParticipants, minHeightCm]);
 
   const toggleParticipant = (id: string) => {
     setSelectedParticipants(prev =>
-      prev.includes(id) ? prev.filter(pId => pId !== id) : [...prev, id]
+      prev.includes(id) ? prev.filter(pId => pId !== id) : [...prev, id],
     );
   };
 
@@ -122,7 +148,7 @@ export const ItineraryModal: React.FC<ItineraryModalProps> = ({
       min_age_years: minAgeYears !== '' ? Number(minAgeYears) : undefined,
       child_friendly: childFriendly,
       reminder_minutes_before: reminderMinutesBefore !== '' ? Number(reminderMinutesBefore) : undefined,
-      notes: notes.trim() || undefined
+      notes: notes.trim() || undefined,
     });
     onClose();
   };
@@ -132,7 +158,7 @@ export const ItineraryModal: React.FC<ItineraryModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       title={initialData ? 'Editar Atividade do Roteiro' : 'Cadastrar Atividade no Roteiro'}
-      subtitle="Organize o cronograma diário, parques, horários e regras de atração infantil para Gabi e Débora."
+      subtitle="Organize o cronograma diário, horários, atrações e regras de altura mínima do grupo."
     >
       <form onSubmit={handleSubmit} className="space-y-4 text-xs">
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -177,7 +203,7 @@ export const ItineraryModal: React.FC<ItineraryModalProps> = ({
               required
               value={title}
               onChange={e => setTitle(e.target.value)}
-              placeholder="Ex: Magic Kingdom (Disney World) / Jantar Hard Rock"
+              placeholder="Ex: Passeio guiado / Jantar em grupo"
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
             />
           </div>
@@ -189,7 +215,7 @@ export const ItineraryModal: React.FC<ItineraryModalProps> = ({
               required
               value={city}
               onChange={e => setCity(e.target.value)}
-              placeholder="Ex: Orlando, Miami, Fort Lauderdale"
+              placeholder="Ex: Cidade da atividade"
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
             />
           </div>
@@ -236,7 +262,7 @@ export const ItineraryModal: React.FC<ItineraryModalProps> = ({
         <div>
           <label className="block text-ink-300 font-semibold mb-1">Participantes Presentes</label>
           <div className="flex flex-wrap gap-2 mt-1">
-            {participants.map(p => {
+            {effectiveParticipants.map(p => {
               const isSelected = selectedParticipants.includes(p.id);
               return (
                 <button
@@ -275,7 +301,7 @@ export const ItineraryModal: React.FC<ItineraryModalProps> = ({
             <input
               type="number"
               min="0"
-              placeholder="Ex: 102cm / 130cm"
+              placeholder="Ex: 102 / 130"
               value={minHeightCm}
               onChange={e => setMinHeightCm(e.target.value === '' ? '' : Number(e.target.value))}
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-warning-500/40 text-warning-300 focus:outline-none focus:border-warning-500 font-semibold"
@@ -287,7 +313,7 @@ export const ItineraryModal: React.FC<ItineraryModalProps> = ({
             <input
               type="number"
               min="0"
-              placeholder="Ex: 18 para cassino"
+              placeholder="Ex: 18 para áreas restritas"
               value={minAgeYears}
               onChange={e => setMinAgeYears(e.target.value === '' ? '' : Number(e.target.value))}
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
@@ -311,6 +337,19 @@ export const ItineraryModal: React.FC<ItineraryModalProps> = ({
           </div>
         </div>
 
+        {heightWarnings.length > 0 && (
+          <div className="p-3 rounded-xl bg-warning-500/10 border border-warning-500/30 text-warning-300 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-warning-400" />
+            <span>
+              Restrição de altura ({minHeightCm}cm) para:{' '}
+              <strong>
+                {heightWarnings.map(p => `${p.nickname || p.full_name.split(' ')[0]} (${p.height_cm}cm)`).join(', ')}
+              </strong>
+              . Considere revezamento (Rider Switch).
+            </span>
+          </div>
+        )}
+
         <div className="p-3 rounded-xl bg-ink-950/60 border border-ink-800 flex items-center justify-between">
           <label className="flex items-center gap-2 cursor-pointer text-ink-200 font-medium">
             <input
@@ -319,7 +358,7 @@ export const ItineraryModal: React.FC<ItineraryModalProps> = ({
               onChange={e => setChildFriendly(e.target.checked)}
               className="w-4 h-4 rounded text-info-600 focus:ring-info-500 bg-ink-900 border-ink-700"
             />
-            Adequado para Crianças (Gabi 4a & Débora 12a)
+            {formatMinorsLabel(effectiveParticipants)}
           </label>
         </div>
 
@@ -329,7 +368,7 @@ export const ItineraryModal: React.FC<ItineraryModalProps> = ({
             rows={2}
             value={notes}
             onChange={e => setNotes(e.target.value)}
-            placeholder="Ex: Genie+ Lightning Lane agendado para 10h. Pausa de almoço no Fantasyland."
+            placeholder="Ex: Reserva confirmada para 10h. Prever pausa para almoço e deslocamento."
             className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
           />
         </div>

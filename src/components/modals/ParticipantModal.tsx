@@ -7,6 +7,11 @@ import { LEGAL_VERSION } from '../../features/legal/legalTexts';
 import { todayLocalIso } from '../../services/dateUtils';
 import { Avatar, DiceBearAvatar } from '../Avatar';
 import {
+  generateWhatsappVerificationCode,
+  type TeamMember,
+} from '../../data/useInviteActions';
+import { Check, Copy, ExternalLink, MessageCircle } from 'lucide-react';
+import {
   randomAvatarSeed,
   encodeAvatarFilters,
   decodeAvatarFilters,
@@ -28,7 +33,129 @@ interface ParticipantModalProps {
   initialData?: Participant | null;
   existingParticipants: Participant[];
   tripId: string;
+  tenantMembers?: TeamMember[];
 }
+
+interface WhatsAppActivationPanelProps {
+  participantId?: string;
+  initialVerifiedAt?: string;
+  initialCode?: string;
+  currentPhoneDigits: string;
+  phoneChanged: boolean;
+  canWrite: boolean;
+}
+
+const WhatsAppActivationPanel: React.FC<WhatsAppActivationPanelProps> = ({
+  participantId,
+  initialVerifiedAt,
+  initialCode,
+  currentPhoneDigits,
+  phoneChanged,
+  canWrite,
+}) => {
+  const [generatedCode, setGeneratedCode] = useState<string | null>(initialCode ?? null);
+  const [loadingCode, setLoadingCode] = useState(false);
+  const [codeError, setCodeError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    setGeneratedCode(initialCode ?? null);
+    setCodeError(null);
+    setCopied(false);
+  }, [participantId, initialCode]);
+
+  if (!participantId || !currentPhoneDigits) return null;
+
+  if (phoneChanged) {
+    return (
+      <div className="mt-2 px-3 py-2 rounded-xl bg-warning-500/10 border border-warning-500/30 text-[11px] text-warning-300">
+        Telefone alterado — ao salvar, o status de verificação será reiniciado e será necessário gerar um novo código de ativação.
+      </div>
+    );
+  }
+
+  const platformNumber = (import.meta.env.VITE_PLATFORM_WHATSAPP_NUMBER ?? '').replace(/\D/g, '');
+  const commandText = generatedCode ? `START ${generatedCode}` : '';
+  const waHref =
+    platformNumber && commandText
+      ? `https://wa.me/${platformNumber}?text=${encodeURIComponent(commandText)}`
+      : null;
+
+  const handleGenerate = async () => {
+    setCodeError(null);
+    setLoadingCode(true);
+    const res = await generateWhatsappVerificationCode(participantId);
+    setLoadingCode(false);
+    if (res.error || !res.code) {
+      setCodeError(res.error ?? 'Não foi possível gerar o código.');
+      return;
+    }
+    setGeneratedCode(res.code);
+  };
+
+  const handleCopy = async () => {
+    if (!commandText) return;
+    await navigator.clipboard.writeText(commandText);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  return (
+    <div className="mt-2 p-3 rounded-xl bg-ink-900/60 border border-ink-800 space-y-2">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex items-center gap-2 text-[11px]">
+          <MessageCircle className="w-3.5 h-3.5 text-info-400" />
+          {initialVerifiedAt ? (
+            <span className="text-success-400 font-semibold">
+              WhatsApp verificado em {new Date(initialVerifiedAt).toLocaleString('pt-BR')}
+            </span>
+          ) : (
+            <span className="text-warning-300 font-semibold">Ativação pendente</span>
+          )}
+        </div>
+        {canWrite && (
+          <button
+            type="button"
+            disabled={loadingCode}
+            onClick={() => void handleGenerate()}
+            className="px-2.5 py-1 rounded-lg bg-info-600 hover:bg-info-500 disabled:opacity-50 text-white font-semibold text-[11px] transition"
+          >
+            {loadingCode ? 'Gerando…' : 'Gerar código de ativação'}
+          </button>
+        )}
+      </div>
+
+      {codeError && <p className="text-[11px] text-danger-400">{codeError}</p>}
+
+      {generatedCode && (
+        <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-ink-950 border border-ink-800">
+          <code className="text-xs font-mono font-bold text-info-300">{commandText}</code>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void handleCopy()}
+              className="px-2 py-1 rounded-md bg-ink-800 hover:bg-ink-700 text-ink-200 text-[11px] flex items-center gap-1"
+            >
+              {copied ? <Check className="w-3 h-3 text-success-400" /> : <Copy className="w-3 h-3" />}
+              {copied ? 'Copiado!' : 'Copiar'}
+            </button>
+            {waHref && (
+              <a
+                href={waHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2 py-1 rounded-md bg-success-600/20 text-success-300 hover:bg-success-600/30 text-[11px] flex items-center gap-1 font-semibold"
+              >
+                <ExternalLink className="w-3 h-3" />
+                WhatsApp
+              </a>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
 
 // Opções de avatar mostradas no grid: mantém a seed já escolhida (se houver) e
 // completa com seeds aleatórias novas — "sortear" só troca as aleatórias.
@@ -55,13 +182,15 @@ export const ParticipantModal: React.FC<ParticipantModalProps> = ({
   onSave,
   initialData,
   existingParticipants,
-  tripId
+  tripId,
+  tenantMembers,
 }) => {
   const [fullName, setFullName] = useState('');
   const [nickname, setNickname] = useState('');
   const [birthDate, setBirthDate] = useState('');
   const [relationship, setRelationship] = useState('');
   const [responsibleId, setResponsibleId] = useState('');
+  const [userId, setUserId] = useState('');
   const [passportNumber, setPassportNumber] = useState('');
   const [passportExpiry, setPassportExpiry] = useState('');
   const [visaStatus, setVisaStatus] = useState<VisaStatus>('valid');
@@ -118,6 +247,7 @@ export const ParticipantModal: React.FC<ParticipantModalProps> = ({
       setBirthDate(initialData.birth_date || '');
       setRelationship(initialData.relationship || '');
       setResponsibleId(initialData.responsible_participant_id || '');
+      setUserId(initialData.userId || '');
       setPassportNumber(initialData.passport_number || '');
       setPassportExpiry(initialData.passport_expiry || '');
       setVisaStatus(initialData.visa_status || 'valid');
@@ -157,6 +287,7 @@ export const ParticipantModal: React.FC<ParticipantModalProps> = ({
       setBirthDate('');
       setRelationship('');
       setResponsibleId('');
+      setUserId('');
       setPassportNumber('');
       setPassportExpiry('');
       setVisaStatus('valid');
@@ -185,7 +316,11 @@ export const ParticipantModal: React.FC<ParticipantModalProps> = ({
   const hoje = todayLocalIso();
   const idadeCalculada = birthDate ? deriveAge(birthDate, hoje) : null;
   const isMinor = idadeCalculada !== null && idadeCalculada < 18;
-  const { profile } = useAuth();
+  const { profile, activeRole, canWrite: authCanWrite } = useAuth();
+  const canWrite = authCanWrite ?? (activeRole !== null && activeRole !== 'viewer');
+  const initialPhoneDigits = (initialData?.whatsapp_phone ?? '').replace(/\D/g, '');
+  const currentPhoneDigits = whatsappPhone.replace(/\D/g, '');
+  const phoneChanged = Boolean(initialData) && currentPhoneDigits !== initialPhoneDigits;
   // Consentimento já registrado antes (edição): mantém quem/quando consentiu.
   const previousConsent = initialData?.guardian_consent_at ? initialData : null;
 
@@ -236,6 +371,10 @@ export const ParticipantModal: React.FC<ParticipantModalProps> = ({
       visa_status: visaStatus,
       height_cm: heightCm !== '' ? Number(heightCm) : undefined,
       whatsapp_phone: phoneDigits || undefined,
+      userId: userId.trim() || undefined,
+      whatsappOptIn: phoneDigits ? initialData?.whatsappOptIn : false,
+      whatsappVerifiedAt: phoneChanged || !phoneDigits ? undefined : initialData?.whatsappVerifiedAt,
+      whatsappVerificationCode: phoneChanged || !phoneDigits ? undefined : initialData?.whatsappVerificationCode,
       can_manage_itinerary: !isMinor && canManageItinerary,
       can_manage_budget: !isMinor && canManageBudget,
       ...consent,
@@ -349,6 +488,40 @@ export const ParticipantModal: React.FC<ParticipantModalProps> = ({
           <p className="mt-1 text-[11px] text-ink-500">
             É por este número que o assistente reconhece quem escreve e envia o roteiro e os avisos.
           </p>
+          <WhatsAppActivationPanel
+            participantId={initialData?.id}
+            initialVerifiedAt={initialData?.whatsappVerifiedAt}
+            initialCode={initialData?.whatsappVerificationCode}
+            currentPhoneDigits={currentPhoneDigits}
+            phoneChanged={phoneChanged}
+            canWrite={canWrite}
+          />
+        </div>
+
+        <div>
+          <label className="block text-ink-300 font-semibold mb-1">Usuário vinculado da equipe (opcional)</label>
+          {tenantMembers && tenantMembers.length > 0 ? (
+            <select
+              value={userId}
+              onChange={e => setUserId(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
+            >
+              <option value="">-- Nenhum usuário vinculado --</option>
+              {tenantMembers.map(member => (
+                <option key={member.user_id} value={member.user_id}>
+                  {member.profiles?.full_name || member.profiles?.email || member.user_id} ({member.role})
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              type="text"
+              value={userId}
+              onChange={e => setUserId(e.target.value)}
+              placeholder="UUID do usuário (opcional)"
+              className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
+            />
+          )}
         </div>
 
         {!isMinor && (

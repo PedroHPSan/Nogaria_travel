@@ -3,7 +3,13 @@ import { BaseModal } from './BaseModal';
 import { useAuth } from '../../context/AuthContext';
 import { useTrip } from '../../context/TripContext';
 import { supabase } from '../../services/supabaseClient';
-import { useWhatsappConfigData, DEFAULT_WHATSAPP_CONFIG, type WhatsappConfigClient, type WhatsappConfigInput } from '../../data/useWhatsappConfigData';
+import {
+  useWhatsappConfigData,
+  DEFAULT_WHATSAPP_CONFIG,
+  type WhatsappConfigClient,
+  type WhatsappConfigInput,
+} from '../../data/useWhatsappConfigData';
+import type { WhatsAppRoutingMode } from '../../types/database.types';
 import { MessageCircle } from 'lucide-react';
 
 interface WhatsAppConfigModalProps {
@@ -11,9 +17,55 @@ interface WhatsAppConfigModalProps {
   onClose: () => void;
 }
 
-const TIMEZONES = ['America/Sao_Paulo', 'America/Manaus', 'America/Belem', 'America/Fortaleza', 'America/New_York', 'America/Los_Angeles', 'Europe/Lisbon', 'Europe/Madrid', 'Europe/Rome', 'Europe/Paris'];
+const TIMEZONES = [
+  'America/Sao_Paulo',
+  'America/Manaus',
+  'America/Belem',
+  'America/Fortaleza',
+  'America/New_York',
+  'America/Los_Angeles',
+  'Europe/Lisbon',
+  'Europe/Madrid',
+  'Europe/Rome',
+  'Europe/Paris',
+];
 
-const inputClass = 'w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500';
+const inputClass =
+  'w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500';
+
+const ROUTING_OPTIONS: readonly { value: WhatsAppRoutingMode; title: string; subtitle: string }[] = [
+  {
+    value: 'shared_platform',
+    title: 'Número Oficial da Plataforma',
+    subtitle: 'Pronto para usar, sem configurar Meta API',
+  },
+  {
+    value: 'dedicated_waba',
+    title: 'Número Próprio (Meta Cloud API)',
+    subtitle: 'Para assessores/agências com sua própria WABA',
+  },
+];
+
+function SharedPlatformNotice() {
+  const platformNumber = (import.meta.env.VITE_PLATFORM_WHATSAPP_NUMBER ?? '').trim();
+  return (
+    <div className="sm:col-span-2 p-3 rounded-xl bg-info-500/10 border border-info-500/30 text-ink-200 space-y-1">
+      <div className="font-semibold text-info-300">Ativação rápida por código</div>
+      <p className="text-[11px] text-ink-300">
+        Cada viajante ativa o bot na tela <strong>Participantes</strong> clicando em{' '}
+        <strong>Ativar WhatsApp</strong> e enviando{' '}
+        <code className="px-1 py-0.5 rounded bg-ink-900 text-info-300">START &lt;CODIGO&gt;</code>
+        {platformNumber ? (
+          <>
+            {' '}para o número oficial <strong className="text-ink-100">{platformNumber}</strong>.
+          </>
+        ) : (
+          ' para o número oficial da plataforma.'
+        )}
+      </p>
+    </div>
+  );
+}
 
 /**
  * Configuração do bot do WhatsApp por tenant (issue #20): substitui o INSERT
@@ -25,7 +77,6 @@ export const WhatsAppConfigModal: React.FC<WhatsAppConfigModalProps> = ({ isOpen
   const isAdmin = activeRole === 'admin';
 
   const { config, loading, save } = useWhatsappConfigData({
-    // supabase-js satisfaz o shape mínimo; o cast existe porque o client real é genérico demais para o tipo estrutural.
     client: supabase as unknown as WhatsappConfigClient,
     tenantId: isOpen ? activeTenantId : null,
     recordFailure: () => {},
@@ -45,20 +96,28 @@ export const WhatsAppConfigModal: React.FC<WhatsAppConfigModalProps> = ({ isOpen
     setMessage(null);
   }, [config, isOpen]);
 
-  const set = <K extends keyof WhatsappConfigInput>(key: K, value: WhatsappConfigInput[K]) => setForm(prev => ({ ...prev, [key]: value }));
+  const set = <K extends keyof WhatsappConfigInput>(key: K, value: WhatsappConfigInput[K]) =>
+    setForm(prev => ({ ...prev, [key]: value }));
 
-  const withPhone = participants.filter(p => p.trip_id === activeTrip.id && p.whatsapp_phone).length;
-  const total = participants.filter(p => p.trip_id === activeTrip.id).length;
+  const tripParticipants = participants.filter(p => p.trip_id === activeTrip.id);
+  const withPhone = tripParticipants.filter(p => p.whatsapp_phone).length;
+  const isSharedMode = form.routing_mode === 'shared_platform';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isAdmin) return;
-    if (!form.phone_number_id.trim()) {
-      setMessage({ kind: 'error', text: 'Informe o Phone Number ID do número business (painel Meta for Developers → WhatsApp → API Setup).' });
+    if (!isSharedMode && !form.phone_number_id.trim()) {
+      setMessage({
+        kind: 'error',
+        text: 'Informe o Phone Number ID do número business (painel Meta for Developers → WhatsApp → API Setup).',
+      });
       return;
     }
     setSaving(true);
-    const { error } = await save({ ...form, phone_number_id: form.phone_number_id.trim() });
+    const { error } = await save({
+      ...form,
+      phone_number_id: isSharedMode ? '' : form.phone_number_id.trim(),
+    });
     setSaving(false);
     setMessage(error ? { kind: 'error', text: error } : { kind: 'ok', text: 'Configuração salva.' });
   };
@@ -72,16 +131,52 @@ export const WhatsAppConfigModal: React.FC<WhatsAppConfigModalProps> = ({ isOpen
           <div className="p-3 rounded-xl bg-ink-900/60 border border-ink-800 flex items-center gap-3">
             <MessageCircle className="w-5 h-5 text-success-400 shrink-0" />
             <div className="text-ink-300">
-              <strong className="text-ink-100">{withPhone} de {total}</strong> participantes da viagem ativa têm WhatsApp cadastrado.
-              {withPhone < total && ' Cadastre o telefone em Grupo → editar participante para que recebam o roteiro e os avisos.'}
+              <strong className="text-ink-100">{withPhone} de {tripParticipants.length}</strong> participantes da viagem ativa têm WhatsApp cadastrado.
+              {withPhone < tripParticipants.length && ' Cadastre o telefone em Grupo → editar participante para que recebam o roteiro e os avisos.'}
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <label className="block text-ink-300 font-semibold">Modo de roteamento do WhatsApp</label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {ROUTING_OPTIONS.map(option => {
+                const active = form.routing_mode === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    disabled={!isAdmin}
+                    onClick={() => set('routing_mode', option.value)}
+                    className={`p-3 rounded-xl border text-left transition ${
+                      active
+                        ? 'bg-info-500/15 border-info-500 text-ink-100'
+                        : 'bg-ink-950 border-ink-800 text-ink-400 hover:border-ink-700'
+                    } disabled:opacity-60`}
+                  >
+                    <div className="font-bold text-ink-100">{option.title}</div>
+                    <div className="text-[11px] text-ink-400 mt-0.5">{option.subtitle}</div>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="sm:col-span-2">
-              <label className="block text-ink-300 font-semibold mb-1">Phone Number ID (Meta Cloud API)</label>
-              <input type="text" value={form.phone_number_id} onChange={e => set('phone_number_id', e.target.value)} disabled={!isAdmin} className={inputClass} placeholder="Ex: 123456789012345" />
-            </div>
+            {isSharedMode ? (
+              <SharedPlatformNotice />
+            ) : (
+              <div className="sm:col-span-2">
+                <label className="block text-ink-300 font-semibold mb-1">Phone Number ID (Meta Cloud API)</label>
+                <input
+                  type="text"
+                  value={form.phone_number_id}
+                  onChange={e => set('phone_number_id', e.target.value)}
+                  disabled={!isAdmin}
+                  className={inputClass}
+                  placeholder="Ex: 123456789012345"
+                />
+              </div>
+            )}
 
             <label className="flex items-center gap-2 text-ink-200">
               <input type="checkbox" checked={form.enabled} onChange={e => set('enabled', e.target.checked)} disabled={!isAdmin} className="w-4 h-4 accent-success-500" />
@@ -167,9 +262,11 @@ export const WhatsAppConfigModal: React.FC<WhatsAppConfigModalProps> = ({ isOpen
             <p className="text-ink-500">Apenas administradores alteram a configuração do bot.</p>
           )}
 
-          <p className="text-[11px] text-ink-500">
-            Token, verify token e app secret da Meta ficam nas secrets do Supabase (não passam pelo app). O webhook da Meta deve apontar para <code>/functions/v1/whatsapp-webhook</code>.
-          </p>
+          {!isSharedMode && (
+            <p className="text-[11px] text-ink-500">
+              Token, verify token e app secret da Meta ficam nas secrets do Supabase (não passam pelo app). O webhook da Meta deve apontar para <code>/functions/v1/whatsapp-webhook</code>.
+            </p>
+          )}
         </form>
       )}
     </BaseModal>

@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { WriteFailure } from './useWriteFailures';
+import type { WhatsAppRoutingMode } from '../types/database.types';
 
 /** Linha de public.whatsapp_configs, como o Postgres devolve (colunas que a UI edita). */
 export interface WhatsappConfigRow {
   id: string;
   tenant_id: string;
+  routing_mode: WhatsAppRoutingMode;
   phone_number_id: string;
   enabled: boolean;
   digest_time: string;
@@ -22,6 +24,7 @@ export interface WhatsappConfigRow {
 export type WhatsappConfigInput = Omit<WhatsappConfigRow, 'id' | 'tenant_id'>;
 
 export const DEFAULT_WHATSAPP_CONFIG: WhatsappConfigInput = {
+  routing_mode: 'shared_platform',
   phone_number_id: '',
   enabled: true,
   digest_time: '07:00',
@@ -66,6 +69,13 @@ export interface WhatsappConfigDeps {
 /** Hora `HH:MM` a partir de `HH:MM:SS` do Postgres. */
 const hhmm = (t: unknown) => String(t ?? '').slice(0, 5);
 
+function normalizeRoutingMode(rawMode: unknown, phoneNumberId: unknown): WhatsAppRoutingMode {
+  if (rawMode === 'dedicated_waba') return 'dedicated_waba';
+  if (rawMode === 'shared_platform') return 'shared_platform';
+  // Linhas legadas sem `routing_mode` que já possuíam Phone Number ID continuam como WABA dedicada.
+  return String(phoneNumberId ?? '').trim() !== '' ? 'dedicated_waba' : 'shared_platform';
+}
+
 function normalizeRow(raw: unknown): WhatsappConfigRow | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
@@ -73,6 +83,7 @@ function normalizeRow(raw: unknown): WhatsappConfigRow | null {
   return {
     id: r.id,
     tenant_id: r.tenant_id,
+    routing_mode: normalizeRoutingMode(r.routing_mode, r.phone_number_id),
     phone_number_id: String(r.phone_number_id ?? ''),
     enabled: Boolean(r.enabled),
     digest_time: hhmm(r.digest_time) || DEFAULT_WHATSAPP_CONFIG.digest_time,

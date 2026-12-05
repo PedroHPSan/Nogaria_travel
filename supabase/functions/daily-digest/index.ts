@@ -26,6 +26,26 @@ const DIGEST_LEAD_DAYS = 1;
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
+type TenantPlanRelation = { plan: string } | { plan: string }[] | null | undefined;
+
+function extractTenantPlan(tenants: TenantPlanRelation): string | null {
+  if (!tenants) return null;
+  return Array.isArray(tenants) ? (tenants[0]?.plan ?? null) : (tenants.plan ?? null);
+}
+
+async function fetchVerifiedParticipantIds(supabase: SupabaseClient, tripId: string): Promise<Set<string>> {
+  const { data, error } = await supabase
+    .from('participants')
+    .select('id, whatsapp_phone, whatsapp_opt_in, whatsapp_verified_at')
+    .eq('trip_id', tripId);
+  if (error) throw new Error(`Erro ao consultar participantes verificados: ${error.message}`);
+  return new Set(
+    (data ?? [])
+      .filter(p => Boolean(p.whatsapp_phone) && p.whatsapp_opt_in === true && Boolean(p.whatsapp_verified_at))
+      .map(p => String(p.id)),
+  );
+}
+
 /**
  * Digest diário: de manhã (digest_time) envia o resumo de HOJE, à noite
  * (evening_digest_time) a prévia de AMANHÃ — cada um com lembretes (tarefas ≤
@@ -51,7 +71,7 @@ if (typeof Deno !== 'undefined' && typeof Deno.serve === 'function') {
 
     const { data: configs, error } = await supabase
       .from('whatsapp_configs')
-      .select('tenant_id, phone_number_id, digest_time, evening_digest_time, timezone, quiet_hours_start, quiet_hours_end')
+      .select('tenant_id, phone_number_id, digest_time, evening_digest_time, timezone, quiet_hours_start, quiet_hours_end, tenants(plan)')
       .eq('enabled', true);
     if (error) return json({ error: `Erro ao carregar configs: ${error.message}` }, 500);
 
@@ -65,7 +85,22 @@ if (typeof Deno !== 'undefined' && typeof Deno.serve === 'function') {
     const now = new Date();
     const summary: Record<string, string> = {};
 
-    for (const config of configs ?? []) {
+    for (const rawConfig of configs ?? []) {
+      const plan = extractTenantPlan(rawConfig.tenants as TenantPlanRelation);
+      if (plan === 'free') {
+        console.log(`[daily-digest] ${rawConfig.tenant_id}: skipped:plano-free`);
+        summary[rawConfig.tenant_id] = 'skipped:plano-free';
+        continue;
+      }
+
+      const phoneNumberId = rawConfig.phone_number_id || Deno.env.get('META_WA_PHONE_NUMBER_ID') || '';
+      if (!phoneNumberId) {
+        console.log(`[daily-digest] ${rawConfig.tenant_id}: skipped:sem-phone-number-id`);
+        summary[rawConfig.tenant_id] = 'skipped:sem-phone-number-id';
+        continue;
+      }
+      const config = { ...rawConfig, phone_number_id: phoneNumberId };
+
       const todayIso = dateOverride ?? localDateIso(now, config.timezone);
       const localHour = new Intl.DateTimeFormat('en-US', {
         timeZone: config.timezone,
@@ -260,7 +295,8 @@ async function sendDigestForTrigger(
       firstActivityTransit,
     });
 
-    const recipients = ctx.participants.filter((p: { whatsapp_phone: string | null }) => p.whatsapp_phone);
+    const verifiedIds = await fetchVerifiedParticipantIds(supabase, ctx.trip.id);
+    const recipients = ctx.participants.filter((p: { id: string; whatsapp_phone: string | null }) => Boolean(p.whatsapp_phone) && verifiedIds.has(p.id));
     if (recipients.length === 0) return `${mode}:skipped:sem-telefones`;
 
     let sentCount = 0;
@@ -295,7 +331,7 @@ async function sendDigestForTrigger(
     // Só no digest de HOJE (não na prévia de amanhã) — o gasto de um dia só
     // faz sentido perguntar depois que ele começou.
     if (mode === 'today') {
-      const budgetResult = await sendBudgetCheckin(supabase, config, ctx, dateIso, metaToken);
+      const budgetResult = await sendBudgetCheckin(supabase, config, ctx, dateIso, metaToken, verifiedIds);
       if (budgetResult) result += ` | ${budgetResult}`;
     }
 
@@ -319,8 +355,9 @@ async function sendBudgetCheckin(
   ctx: Awaited<ReturnType<typeof fetchTripContext>>,
   dateIso: string,
   metaToken: string,
+  verifiedIds: Set<string>,
 ): Promise<string | null> {
-  const organizers = ctx.participants.filter(p => p.whatsapp_phone && p.can_manage_budget);
+  const organizers = ctx.participants.filter(p => Boolean(p.whatsapp_phone) && p.can_manage_budget && verifiedIds.has(p.id));
   if (organizers.length === 0) return null;
 
   const exchangeRate = await resolveExchangeRate(supabase, dateIso);
@@ -373,7 +410,11 @@ async function checkConditionsAlert(
     if (!ctx.trip) return null;
     if (todayIso < ctx.trip.start_date || todayIso > ctx.trip.end_date) return null;
 
-    const organizers = ctx.participants.filter((p: { whatsapp_phone: string | null; can_manage_itinerary?: boolean }) => p.whatsapp_phone && p.can_manage_itinerary);
+    const verifiedIds = await fetchVerifiedParticipantIds(supabase, ctx.trip.id);
+    const organizers = ctx.participants.filter(
+      (p: { id: string; whatsapp_phone: string | null; can_manage_itinerary?: boolean }) =>
+        Boolean(p.whatsapp_phone) && Boolean(p.can_manage_itinerary) && verifiedIds.has(p.id),
+    );
     if (organizers.length === 0) return 'skipped:sem-organizador-com-telefone';
 
     const { data: recentAlert } = await supabase

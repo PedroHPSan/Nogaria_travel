@@ -3,6 +3,7 @@
 // contrato (`chatWithTools` → { text, usage }). Antes disso, tanto o webhook
 // quanto o copilot-chat estavam hardcoded em Gemini — `ai_provider_configs`
 // aceitava "anthropic" na UI mas nada de fato chamava a API da Anthropic.
+import type { SupabaseClient } from 'jsr:@supabase/supabase-js@2';
 import * as gemini from './gemini.ts';
 import * as claude from './claude.ts';
 import type { ChatMessage, GeminiToolDeclaration, GeminiUsage, ToolExecutor } from './gemini.ts';
@@ -331,6 +332,215 @@ export function evaluateStrictTenantAiGuardrails(
     rpmLimit: input.rpmLimit ?? DEFAULT_AI_RPM_LIMIT,
     rpdLimit: input.rpdLimit ?? DEFAULT_AI_RPD_LIMIT,
   });
+}
+
+export type AtomicQuotaDenialReason = GuardrailDenialReason | 'quota_check_unavailable';
+
+export type AtomicQuotaCheckResult =
+  | {
+      allowed: true;
+      remainingBudgetUsd: number | null;
+      remainingDailyTokens: number | null;
+      tokensUsedToday?: number;
+      costUsdThisMonth?: number;
+    }
+  | {
+      allowed: false;
+      reason: AtomicQuotaDenialReason;
+      message: string;
+      httpStatus: 429 | 503;
+      tokensUsedToday?: number;
+      costUsdThisMonth?: number;
+    };
+
+export interface CheckTenantAiQuotaInput {
+  tenantId: string;
+  rpmLimit?: number | null | undefined;
+  rpdLimit?: number | null | undefined;
+  dailyTokenLimit?: number | string | null | undefined;
+  monthlyBudgetUsd?: number | string | null | undefined;
+}
+
+export interface AiQuotaFallbackClient {
+  rpc?: (
+    fn: string,
+    params?: Record<string, unknown>,
+  ) => PromiseLike<{ data: unknown; error: { message: string } | null }>;
+  from: (table: string) => {
+    select: (columns: string) => {
+      eq: (column: string, value: string) => {
+        gte: (column: string, value: string) => PromiseLike<{
+          data: AiUsageLogSummaryRow[] | null;
+          error: { message: string } | null;
+        }>;
+      };
+    };
+  };
+}
+
+const QUOTA_UNAVAILABLE_RESULT: AtomicQuotaCheckResult = {
+  allowed: false,
+  reason: 'quota_check_unavailable',
+  message: 'Não foi possível verificar a quota de IA no momento.',
+  httpStatus: 503,
+};
+
+function resolveNumericLimit(value: number | string | null | undefined, fallback: number): number {
+  if (value === null || value === undefined || value === '') return fallback;
+  const parsed = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
+function isGuardrailDenialReason(value: unknown): value is GuardrailDenialReason {
+  return value === 'rpm_limit' || value === 'rpd_limit' || value === 'daily_token_limit' || value === 'monthly_budget_usd';
+}
+
+function toOptionalNumber(value: unknown): number | undefined {
+  if (typeof value !== 'number' && typeof value !== 'string') return undefined;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function toNullableNumber(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  return toOptionalNumber(value) ?? null;
+}
+
+function defaultQuotaDenialMessage(reason: GuardrailDenialReason, limits: ReturnType<typeof resolveNormalizedQuotaLimits>): string {
+  if (reason === 'rpm_limit') {
+    return `Limite de requisições por minuto (${limits.rpmLimit}/min) atingido. Aguarde alguns segundos e tente novamente.`;
+  }
+  if (reason === 'rpd_limit') {
+    return `Limite diário de requisições de IA (${limits.rpdLimit}/dia) atingido. Tente novamente amanhã.`;
+  }
+  if (reason === 'daily_token_limit') {
+    return `Limite diário de tokens (${limits.dailyTokenLimit.toLocaleString('pt-BR')}) atingido. Tente novamente amanhã ou ajuste o limite nas configurações de IA.`;
+  }
+  return `Orçamento mensal de IA (US$ ${limits.monthlyBudgetUsd.toFixed(2)}) atingido.`;
+}
+
+function resolveNormalizedQuotaLimits(input: CheckTenantAiQuotaInput) {
+  return {
+    rpmLimit: resolveNumericLimit(input.rpmLimit, DEFAULT_AI_RPM_LIMIT),
+    rpdLimit: resolveNumericLimit(input.rpdLimit, DEFAULT_AI_RPD_LIMIT),
+    dailyTokenLimit: resolveNumericLimit(input.dailyTokenLimit, DEFAULT_TENANT_DAILY_TOKEN_LIMIT),
+    monthlyBudgetUsd: resolveNumericLimit(input.monthlyBudgetUsd, DEFAULT_TENANT_MONTHLY_BUDGET_USD),
+  };
+}
+
+function mapRpcQuotaPayload(
+  rawData: unknown,
+  limits: ReturnType<typeof resolveNormalizedQuotaLimits>,
+): AtomicQuotaCheckResult {
+  const candidate = Array.isArray(rawData) ? rawData[0] : rawData;
+  if (!candidate || typeof candidate !== 'object') return QUOTA_UNAVAILABLE_RESULT;
+  const row = candidate as Record<string, unknown>;
+  if (typeof row.allowed !== 'boolean') return QUOTA_UNAVAILABLE_RESULT;
+
+  const tokensUsedToday = toOptionalNumber(row.tokens_used_today ?? row.tokensUsedToday);
+  const costUsdThisMonth = toOptionalNumber(row.cost_usd_this_month ?? row.costUsdThisMonth);
+  if (row.allowed) {
+    return {
+      allowed: true,
+      remainingBudgetUsd: toNullableNumber(row.remaining_budget_usd ?? row.remainingBudgetUsd),
+      remainingDailyTokens: toNullableNumber(row.remaining_daily_tokens ?? row.remainingDailyTokens),
+      ...(tokensUsedToday !== undefined ? { tokensUsedToday } : {}),
+      ...(costUsdThisMonth !== undefined ? { costUsdThisMonth } : {}),
+    };
+  }
+
+  const reason: GuardrailDenialReason = isGuardrailDenialReason(row.reason) ? row.reason : 'daily_token_limit';
+  const message = typeof row.message === 'string' && row.message.trim()
+    ? row.message
+    : defaultQuotaDenialMessage(reason, limits);
+  return {
+    allowed: false,
+    reason,
+    message,
+    httpStatus: 429,
+    ...(tokensUsedToday !== undefined ? { tokensUsedToday } : {}),
+    ...(costUsdThisMonth !== undefined ? { costUsdThisMonth } : {}),
+  };
+}
+
+/** Checagem de fallback via leitura em `ai_usage_logs` (para mocks legados sem `.rpc`). */
+export async function checkRateLimitAndQuota(
+  supabase: SupabaseClient | AiQuotaFallbackClient,
+  input: CheckTenantAiQuotaInput,
+  now: Date = new Date(),
+): Promise<AtomicQuotaCheckResult> {
+  const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
+  const { data, error } = await supabase
+    .from('ai_usage_logs')
+    .select('tokens_input, tokens_output, estimated_cost_usd, timestamp')
+    .eq('tenant_id', input.tenantId)
+    .gte('timestamp', monthStart);
+
+  if (error) {
+    console.error(`[aiProvider] Falha ao consultar ai_usage_logs (tenant ${input.tenantId}):`, error.message);
+    return QUOTA_UNAVAILABLE_RESULT;
+  }
+
+  const summary = summarizeAiUsageRows((data ?? []) as AiUsageLogSummaryRow[], now);
+  const res = evaluateStrictTenantAiGuardrails({
+    dailyTokenLimit: input.dailyTokenLimit,
+    monthlyBudgetUsd: input.monthlyBudgetUsd,
+    tokensUsedToday: summary.tokensUsedToday,
+    costUsdThisMonth: summary.costUsdThisMonth,
+    requestsLastMinute: summary.requestsLastMinute,
+    requestsToday: summary.requestsToday,
+    rpmLimit: input.rpmLimit,
+    rpdLimit: input.rpdLimit,
+  });
+
+  if (!res.allowed) {
+    return {
+      allowed: false,
+      reason: res.reason,
+      message: res.message,
+      httpStatus: 429,
+      tokensUsedToday: summary.tokensUsedToday,
+      costUsdThisMonth: summary.costUsdThisMonth,
+    };
+  }
+
+  return {
+    allowed: true,
+    remainingBudgetUsd: res.remainingBudgetUsd,
+    remainingDailyTokens: res.remainingDailyTokens,
+    tokensUsedToday: summary.tokensUsedToday,
+    costUsdThisMonth: summary.costUsdThisMonth,
+  };
+}
+
+/** Reserva e valida quota de IA atomicamente via RPC `reserve_ai_quota` (fail-closed em erro). */
+export async function checkTenantAiQuotaAtomic(
+  supabase: SupabaseClient | AiQuotaFallbackClient,
+  input: CheckTenantAiQuotaInput,
+  now: Date = new Date(),
+): Promise<AtomicQuotaCheckResult> {
+  if (typeof supabase.rpc !== 'function') {
+    return checkRateLimitAndQuota(supabase, input, now);
+  }
+
+  const limits = resolveNormalizedQuotaLimits(input);
+  try {
+    const { data, error } = await supabase.rpc('reserve_ai_quota', {
+      p_tenant_id: input.tenantId,
+      p_rpm_limit: limits.rpmLimit,
+      p_rpd_limit: limits.rpdLimit,
+      p_daily_token_limit: limits.dailyTokenLimit,
+      p_monthly_budget_usd: limits.monthlyBudgetUsd,
+    });
+    if (error) {
+      console.error(`[aiProvider] Falha na RPC reserve_ai_quota (tenant ${input.tenantId}):`, error.message);
+      return QUOTA_UNAVAILABLE_RESULT;
+    }
+    return mapRpcQuotaPayload(data, limits);
+  } catch (err) {
+    console.error(`[aiProvider] Exceção na RPC reserve_ai_quota (tenant ${input.tenantId}):`, err);
+    return QUOTA_UNAVAILABLE_RESULT;
+  }
 }
 
 /** Calcula idade em anos completos na data de referência (`YYYY-MM-DD`). */

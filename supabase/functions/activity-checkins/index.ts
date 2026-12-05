@@ -20,7 +20,7 @@ const json = (body: unknown, status = 200) =>
 
 interface ConfigRow {
   tenant_id: string;
-  phone_number_id: string;
+  phone_number_id: string | null;
   timezone: string;
   checkin_grace_minutes: number;
   checkin_cooldown_minutes: number;
@@ -62,8 +62,15 @@ Deno.serve(async request => {
   const summary: Record<string, string> = {};
 
   for (const config of (configs ?? []) as ConfigRow[]) {
+    const phoneNumberId = config.phone_number_id || Deno.env.get('META_WA_PHONE_NUMBER_ID') || '';
+    if (!phoneNumberId) {
+      summary[config.tenant_id] = 'skipped:sem-phone-number-id';
+      console.log(`[activity-checkins] ${config.tenant_id}: ${summary[config.tenant_id]}`);
+      continue;
+    }
+
     try {
-      summary[config.tenant_id] = await processTenant(supabase, config, now, metaToken);
+      summary[config.tenant_id] = await processTenant(supabase, { ...config, phone_number_id: phoneNumberId }, now, metaToken);
     } catch (err) {
       console.error(`[activity-checkins] Falha no tenant ${config.tenant_id}:`, err);
       summary[config.tenant_id] = 'error';
@@ -74,9 +81,14 @@ Deno.serve(async request => {
   return json({ summary });
 });
 
+type VerifiedParticipantRow = ParticipantRow & {
+  whatsapp_opt_in?: boolean | null;
+  whatsapp_verified_at?: string | null;
+};
+
 async function processTenant(
   supabase: SupabaseClient,
-  config: ConfigRow,
+  config: Omit<ConfigRow, 'phone_number_id'> & { phone_number_id: string },
   now: Date,
   metaToken: string,
 ): Promise<string> {
@@ -148,11 +160,13 @@ async function processTenant(
 
   const { data: participants, error: partErr } = await supabase
     .from('participants')
-    .select('id, full_name, nickname, is_minor, height_cm, whatsapp_phone')
+    .select('id, full_name, nickname, is_minor, height_cm, whatsapp_phone, whatsapp_opt_in, whatsapp_verified_at')
     .eq('trip_id', trip.id);
   if (partErr) throw new Error(`Erro ao consultar participantes: ${partErr.message}`);
 
-  const recipients = ((participants ?? []) as ParticipantRow[]).filter(p => p.whatsapp_phone);
+  const recipients = ((participants ?? []) as VerifiedParticipantRow[]).filter(
+    p => Boolean(p.whatsapp_phone) && p.whatsapp_opt_in === true && Boolean(p.whatsapp_verified_at),
+  );
   if (recipients.length === 0) return 'skipped:sem-telefones';
 
   // Reserva as linhas ANTES de enviar (mesma ordem do activity-reminders): se

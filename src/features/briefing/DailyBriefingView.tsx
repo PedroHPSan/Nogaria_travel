@@ -1,6 +1,8 @@
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Volume2, Calendar, Sparkles } from 'lucide-react';
 import { useTrip } from '../../context/TripContext';
+import { todayLocalIso } from '../../services/dateUtils';
+import { shortestMinorWithHeight } from '../../services/eligibility';
 import { sortItineraryChronologically } from '../../services/itinerarySort';
 import { ViewHeader } from '../../components/ui/ViewHeader';
 import { generateBriefingText } from './components/briefingTextBuilder';
@@ -13,47 +15,64 @@ export const DailyBriefingView: React.FC = () => {
 
   const tripDates = useMemo(() => {
     const datesSet = new Set<string>();
-    itinerary.forEach(i => {
-      if (i.date) datesSet.add(i.date);
+    itinerary.forEach(item => {
+      if (item.date) datesSet.add(item.date);
     });
     if (datesSet.size === 0) {
-      datesSet.add('2026-09-10');
-      datesSet.add('2026-09-11');
-      datesSet.add('2026-09-15');
-      datesSet.add('2026-09-19');
+      datesSet.add(activeTrip?.start_date || todayLocalIso());
     }
     return Array.from(datesSet).sort();
-  }, [itinerary]);
+  }, [itinerary, activeTrip?.start_date]);
 
-  const [selectedDate, setSelectedDate] = useState<string>(tripDates[0] || '2026-09-10');
+  const [selectedDate, setSelectedDate] = useState<string>(() => tripDates[0] || todayLocalIso());
   const [copiedText, setCopiedText] = useState(false);
+
+  useEffect(() => {
+    if (tripDates.length > 0 && !tripDates.includes(selectedDate)) {
+      setSelectedDate(tripDates[0]);
+    }
+  }, [tripDates, selectedDate]);
 
   const dayItems = useMemo(
     () => sortItineraryChronologically(itinerary.filter(i => i.date === selectedDate)),
     [itinerary, selectedDate],
   );
   const dayAccommodations = useMemo(
-    () => accommodations.filter(a => a.trip_id === activeTrip.id && a.status === 'confirmed'),
-    [accommodations, activeTrip],
+    () => accommodations.filter(a => a.trip_id === activeTrip?.id && a.status === 'confirmed'),
+    [accommodations, activeTrip?.id],
   );
   const dayTransports = useMemo(
     () => transports.filter(t => t.pickup_time?.includes(selectedDate) || t.dropoff_time?.includes(selectedDate)),
     [transports, selectedDate],
   );
 
-  const gabi = participants.find(p => p.nickname === 'Gabi' || p.full_name.includes('Gabriela'));
-  const heightRestrictedItems = dayItems.filter(
-    i => i.min_height_cm && gabi && gabi.height_cm && i.min_height_cm > gabi.height_cm,
+  const shortestMinor = useMemo(() => shortestMinorWithHeight(participants), [participants]);
+  const heightRestrictedItems = useMemo(
+    () =>
+      dayItems.filter(
+        item => item.min_height_cm && shortestMinor?.height_cm && item.min_height_cm > shortestMinor.height_cm,
+      ),
+    [dayItems, shortestMinor],
+  );
+
+  const destination = activeTrip?.destination_main || 'Destino da viagem';
+  const participantNames = useMemo(
+    () =>
+      participants
+        .map(p => p.nickname || p.full_name.split(' ')[0])
+        .filter(Boolean)
+        .join(', ') || 'Grupo da viagem',
+    [participants],
   );
 
   const briefingContent = generateBriefingText({
-    tripTitle: activeTrip.title,
+    tripTitle: activeTrip?.title || destination,
     selectedDate,
     dayItems,
     dayAccommodations,
     dayTransports,
     heightRestrictedItems,
-    gabi,
+    gabi: shortestMinor ?? undefined,
     exchangeRate,
   });
 
@@ -74,7 +93,7 @@ export const DailyBriefingView: React.FC = () => {
             Briefing do Dia (Falado & Escrito)
           </>
         }
-        subtitle="Relatório diário em áudio e texto consolidando atrações, logística, restrições de altura para crianças e dicas financeiras."
+        subtitle={`Relatório diário para ${destination} consolidando atividades, logística, restrições de altura e planejamento financeiro.`}
         actions={
           <>
             <Calendar className="w-4 h-4 text-info-400" />
@@ -87,11 +106,18 @@ export const DailyBriefingView: React.FC = () => {
               }}
               className="px-3 py-1.5 rounded-xl bg-ink-900 border border-ink-800 text-ink-100 text-xs font-bold focus:outline-none focus:border-info-500"
             >
-              {tripDates.map(d => (
-                <option key={d} value={d}>
-                  {new Date(`${d}T12:00:00`).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })} • {d === '2026-09-19' ? 'Devolução SUV FLL' : 'Dia de Viagem'}
-                </option>
-              ))}
+              {tripDates.map(d => {
+                const hasCarDropoff = transports.some(t => t.type === 'rental_car' && t.dropoff_time?.includes(d));
+                const formattedDay = new Date(`${d}T12:00:00`).toLocaleDateString('pt-BR', {
+                  day: '2-digit',
+                  month: '2-digit',
+                });
+                return (
+                  <option key={d} value={d}>
+                    {formattedDay} • {hasCarDropoff ? 'Devolução do Veículo' : 'Dia de Viagem'}
+                  </option>
+                );
+              })}
             </select>
           </>
         }
@@ -99,7 +125,7 @@ export const DailyBriefingView: React.FC = () => {
 
       <BriefingAudioCard
         selectedDate={selectedDate}
-        participantNames={participants.map(p => p.nickname || p.full_name.split(' ')[0]).join(', ')}
+        participantNames={participantNames}
         controls={{
           isPlaying: speech.isPlaying,
           isPaused: speech.isPaused,
@@ -113,7 +139,7 @@ export const DailyBriefingView: React.FC = () => {
         <div className="space-y-4">
           <BriefingScheduleCard
             dayItems={dayItems}
-            gabiHeightCm={gabi?.height_cm}
+            gabiHeightCm={shortestMinor?.height_cm}
             formatAmount={formatAmount}
             copiedText={copiedText}
             onCopyText={handleCopyText}

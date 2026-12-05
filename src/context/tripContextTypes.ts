@@ -29,6 +29,7 @@ import type { WriteFailure } from '../data/useWriteFailures';
 export interface TripContextType {
   tenants: Tenant[];
   activeTenant: Tenant;
+  canWrite: boolean;
   trips: Trip[];
   activeTrip: Trip;
   currency: Currency;

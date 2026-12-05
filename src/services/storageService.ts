@@ -131,3 +131,31 @@ export async function resolveTripDocumentUrl(fileUrl: string): Promise<ResolvedD
 
   return { url: '', error: 'URL do documento inválida.' };
 }
+
+async function removeBucketPrefix(bucket: string, prefix: string): Promise<void> {
+  const { data: items, error } = await supabase.storage.from(bucket).list(prefix, { limit: 100 });
+  if (error || !items || items.length === 0) return;
+  const paths = items
+    .filter(item => item.name && !item.name.endsWith('/'))
+    .map(item => `${prefix}/${item.name}`);
+  if (paths.length === 0) return;
+  await supabase.storage.from(bucket).remove(paths);
+}
+
+/**
+ * Best-effort LGPD purge of tenant documents via the official Storage API before delete_tenant RPC.
+ */
+export async function purgeTenantStorageObjects(tenantId: string): Promise<void> {
+  if (!tenantId) return;
+  try {
+    await removeBucketPrefix('trip-documents-temp', tenantId);
+    const { data: tripRows } = await supabase
+      .from('trips')
+      .select('id')
+      .eq('tenant_id', tenantId);
+    const tripIds = (tripRows ?? []).map(row => row.id).filter(Boolean);
+    await Promise.all(tripIds.map(tripId => removeBucketPrefix(DOCUMENTS_BUCKET, tripId)));
+  } catch {
+    // Non-blocking: delete_tenant enqueues any leftovers in storage_cleanup_queue.
+  }
+}

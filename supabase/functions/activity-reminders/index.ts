@@ -19,14 +19,22 @@ import { formatActivityReminder } from '../_shared/formatter.ts';
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
+type TenantPlanRelation = { plan: string } | { plan: string }[] | null | undefined;
+
 interface ConfigRow {
   tenant_id: string;
-  phone_number_id: string;
+  phone_number_id: string | null;
   timezone: string;
   reminder_lead_minutes: number;
   reminder_cooldown_minutes: number;
   quiet_hours_start: string;
   quiet_hours_end: string;
+  tenants?: TenantPlanRelation;
+}
+
+function extractTenantPlan(tenants: TenantPlanRelation): string | null {
+  if (!tenants) return null;
+  return Array.isArray(tenants) ? (tenants[0]?.plan ?? null) : (tenants.plan ?? null);
 }
 
 /**
@@ -55,7 +63,7 @@ Deno.serve(async request => {
 
   const { data: configs, error } = await supabase
     .from('whatsapp_configs')
-    .select('tenant_id, phone_number_id, timezone, reminder_lead_minutes, reminder_cooldown_minutes, quiet_hours_start, quiet_hours_end')
+    .select('tenant_id, phone_number_id, timezone, reminder_lead_minutes, reminder_cooldown_minutes, quiet_hours_start, quiet_hours_end, tenants(plan)')
     .eq('enabled', true)
     .eq('reminders_enabled', true);
   if (error) return json({ error: `Erro ao carregar configs: ${error.message}` }, 500);
@@ -64,8 +72,21 @@ Deno.serve(async request => {
   const summary: Record<string, string> = {};
 
   for (const config of (configs ?? []) as ConfigRow[]) {
+    if (extractTenantPlan(config.tenants) === 'free') {
+      summary[config.tenant_id] = 'skipped:plano-free';
+      console.log(`[activity-reminders] ${config.tenant_id}: ${summary[config.tenant_id]}`);
+      continue;
+    }
+
+    const phoneNumberId = config.phone_number_id || Deno.env.get('META_WA_PHONE_NUMBER_ID') || '';
+    if (!phoneNumberId) {
+      summary[config.tenant_id] = 'skipped:sem-phone-number-id';
+      console.log(`[activity-reminders] ${config.tenant_id}: ${summary[config.tenant_id]}`);
+      continue;
+    }
+
     try {
-      summary[config.tenant_id] = await processTenant(supabase, config, now, metaToken);
+      summary[config.tenant_id] = await processTenant(supabase, { ...config, phone_number_id: phoneNumberId }, now, metaToken);
     } catch (err) {
       console.error(`[activity-reminders] Falha no tenant ${config.tenant_id}:`, err);
       summary[config.tenant_id] = 'error';
@@ -76,9 +97,14 @@ Deno.serve(async request => {
   return json({ summary });
 });
 
+type VerifiedParticipantRow = ParticipantRow & {
+  whatsapp_opt_in?: boolean | null;
+  whatsapp_verified_at?: string | null;
+};
+
 async function processTenant(
   supabase: SupabaseClient,
-  config: ConfigRow,
+  config: Omit<ConfigRow, 'phone_number_id'> & { phone_number_id: string },
   now: Date,
   metaToken: string,
 ): Promise<string> {
@@ -133,12 +159,12 @@ async function processTenant(
 
   const { data: participants, error: partErr } = await supabase
     .from('participants')
-    .select('id, full_name, nickname, is_minor, height_cm, whatsapp_phone')
+    .select('id, full_name, nickname, is_minor, height_cm, whatsapp_phone, whatsapp_opt_in, whatsapp_verified_at')
     .eq('trip_id', trip.id);
   if (partErr) throw new Error(`Erro ao consultar participantes: ${partErr.message}`);
 
-  const roster = (participants ?? []) as ParticipantRow[];
-  const recipients = roster.filter(p => p.whatsapp_phone);
+  const roster = (participants ?? []) as VerifiedParticipantRow[];
+  const recipients = roster.filter(p => Boolean(p.whatsapp_phone) && p.whatsapp_opt_in === true && Boolean(p.whatsapp_verified_at));
   if (recipients.length === 0) return 'skipped:sem-telefones';
 
   const child = youngestWithHeight(roster);

@@ -361,6 +361,132 @@ describe.skipIf(!configured)('isolamento entre tenants (RLS)', () => {
       p_session_id: sessionA!.id,
     });
     expect(commitErr).not.toBeNull();
+
+    const { data: partsA } = await a.client.from('participants').select('id').eq('trip_id', a.tripId).limit(1);
+    expect(partsA?.length).toBeGreaterThanOrEqual(1);
+
+    const { error: viewerExpenseErr } = await viewerClient.from('expenses').insert({
+      trip_id: a.tripId,
+      description: 'Despesa bloqueada',
+      amount: 10,
+      currency: 'USD',
+      amount_usd: 10,
+      amount_brl: 50,
+      exchange_rate: 5,
+      category: 'food',
+      paid_by_id: partsA![0].id,
+    });
+    expect(viewerExpenseErr).not.toBeNull();
+    expect(viewerExpenseErr?.code).toBe('42501');
+
+    const { error: viewerFlightErr } = await viewerClient.from('flights').insert({
+      trip_id: a.tripId,
+      airline: 'TestAir',
+      flight_number: 'TA100',
+      origin_airport: 'GRU',
+      destination_airport: 'MCO',
+      departure_time: '2027-01-10T10:00:00Z',
+      arrival_time: '2027-01-10T18:00:00Z',
+      booking_code: 'ABC123',
+    });
+    expect(viewerFlightErr).not.toBeNull();
+    expect(viewerFlightErr?.code).toBe('42501');
+
+    const { error: viewerDocErr } = await viewerClient.from('documents').insert({
+      trip_id: a.tripId,
+      title: 'Documento bloqueado',
+      category: 'personal',
+      file_url: 'storage://trip-documents/blocked.pdf',
+    });
+    expect(viewerDocErr).not.toBeNull();
+    expect(viewerDocErr?.code).toBe('42501');
+
+    const { error: viewerWaCfgErr } = await viewerClient.from('whatsapp_configs').insert({
+      tenant_id: a.tenantId,
+      routing_mode: 'shared_platform',
+    });
+    expect(viewerWaCfgErr).not.toBeNull();
+    expect(viewerWaCfgErr?.code).toBe('42501');
+
+    const { error: viewerAiLogErr } = await viewerClient.from('ai_usage_logs').insert({
+      tenant_id: a.tenantId,
+      user_name: viewer.email,
+      function_name: 'isolation_test',
+      provider: 'gemini',
+      model: 'gemini-3.8-flash',
+      tokens_input: 10,
+      tokens_output: 5,
+      estimated_cost_usd: 0.0001,
+    });
+    expect(viewerAiLogErr).not.toBeNull();
+    expect(viewerAiLogErr?.code).toBe('42501');
+  });
+
+  it('admin não pode apagar whatsapp_messages nem escalar tenants.plan', async () => {
+    const { data: msgA, error: seedMsgErr } = await admin
+      .from('whatsapp_messages')
+      .insert({ tenant_id: a.tenantId, direction: 'inbound', sender_phone: '5511999991111', body: 'mensagem imutavel' })
+      .select('id')
+      .single();
+    expect(seedMsgErr).toBeNull();
+    expect(msgA).not.toBeNull();
+
+    const { data: deletedMsgs } = await a.client
+      .from('whatsapp_messages')
+      .delete()
+      .eq('id', msgA!.id)
+      .select('id');
+    expect(deletedMsgs ?? []).toEqual([]);
+
+    const { data: stillThere } = await admin
+      .from('whatsapp_messages')
+      .select('id')
+      .eq('id', msgA!.id)
+      .single();
+    expect(stillThere?.id).toBe(msgA!.id);
+
+    const { error: planErr } = await a.client
+      .from('tenants')
+      .update({ plan: 'enterprise' })
+      .eq('id', a.tenantId);
+    expect(planErr).not.toBeNull();
+    expect(planErr?.code).toBe('42501');
+  });
+
+  it('convite para usuário já existente exige aceite explícito via token e não expõe profile', async () => {
+    const { error: inviteErr } = await a.client
+      .from('tenant_invites')
+      .insert({ tenant_id: a.tenantId, email: b.email, role: 'participant' });
+    expect(inviteErr).toBeNull();
+
+    const { data: memberBefore } = await admin
+      .from('memberships')
+      .select('id')
+      .eq('tenant_id', a.tenantId)
+      .eq('user_id', b.userId);
+    expect(memberBefore).toEqual([]);
+
+    const { data: tripsBefore } = await b.client.from('trips').select('id').eq('id', a.tripId);
+    expect(tripsBefore).toEqual([]);
+
+    const { data: profileB } = await a.client.from('profiles').select('id').eq('id', b.userId);
+    expect(profileB).toEqual([]);
+
+    const { data: pendingInvites, error: listErr } = await b.client.rpc('list_my_pending_invites');
+    expect(listErr).toBeNull();
+    const pendingForA = (pendingInvites as Array<{ tenant_id: string; invite_token: string }> | null)?.find(
+      inv => inv.tenant_id === a.tenantId,
+    );
+    expect(pendingForA).toBeDefined();
+
+    const { data: acceptedTenantId, error: acceptErr } = await b.client.rpc('accept_tenant_invite', {
+      p_token: pendingForA!.invite_token,
+    });
+    expect(acceptErr).toBeNull();
+    expect(acceptedTenantId).toBe(a.tenantId);
+
+    const { data: tripsAfter } = await b.client.from('trips').select('id').eq('id', a.tripId);
+    expect(tripsAfter?.map(t => t.id)).toEqual([a.tripId]);
   });
 
   it('admin apaga o próprio tenant e a cascata leva mensagens e logs junto', async () => {

@@ -2,6 +2,8 @@ import type { PurchaseDecision, PurchaseVerdict } from './purchase.types';
 
 export type UserRole = 'admin' | 'organizer' | 'participant' | 'viewer' | 'developer';
 
+export type WhatsAppRoutingMode = 'shared_platform' | 'dedicated_waba';
+
 export type Currency = 'USD' | 'BRL';
 
 export interface Profile {
@@ -55,6 +57,10 @@ export interface Participant {
   dietary_restrictions?: string[];
   height_cm?: number;
   whatsapp_phone?: string;
+  userId?: string;
+  whatsappOptIn?: boolean;
+  whatsappVerifiedAt?: string;
+  whatsappVerificationCode?: string;
   notes?: string;
   budget_limit_usd: number;
   quota_eligible?: boolean;

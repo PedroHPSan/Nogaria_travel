@@ -5,18 +5,26 @@
  * participants.guardian_consent_version: mudar o texto de forma material
  * exige subir a versão, o que faz a ConsentScreen pedir novo aceite.
  *
- * Os campos entre colchetes são do controlador e devem ser preenchidos antes
- * de aceitar usuários externos. `LEGAL_IS_DRAFT` mostra um aviso de rascunho
+ * Dados do controlador são configurados via variáveis de ambiente Vite
+ * (`VITE_LEGAL_CONTROLLER_NAME`, `VITE_LEGAL_CONTROLLER_DOC`,
+ * `VITE_LEGAL_DPO_EMAIL`). `LEGAL_IS_DRAFT` mostra um aviso de rascunho
  * até a revisão jurídica — vire para false depois dela.
  */
 export const LEGAL_VERSION = '2026-09';
 export const LEGAL_IS_DRAFT = true;
 
+function readEnvText(value: unknown, fallback: string): string {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : fallback;
+}
+
 export const CONTROLLER = {
-  name: '[NOME DO CONTROLADOR / EMPRESA]',
-  contactEmail: '[E-MAIL DO ENCARREGADO (DPO)]',
+  name: readEnvText(import.meta.env.VITE_LEGAL_CONTROLLER_NAME, 'Nogária Travel'),
+  doc: readEnvText(import.meta.env.VITE_LEGAL_CONTROLLER_DOC, ''),
+  contactEmail: readEnvText(import.meta.env.VITE_LEGAL_DPO_EMAIL, 'dpo@nogariatravel.com.br'),
   productName: 'Nogária Travel',
 };
+
+const CONTROLLER_LABEL = CONTROLLER.doc ? `${CONTROLLER.name} (${CONTROLLER.doc})` : CONTROLLER.name;
 
 export interface LegalSection {
   title: string;
@@ -38,7 +46,7 @@ export const PRIVACY_POLICY: LegalDocument = {
     {
       title: '1. Quem somos e como falar conosco',
       paragraphs: [
-        `${CONTROLLER.productName} é uma plataforma de organização de viagens em família operada por ${CONTROLLER.name}, que atua como controladora dos dados pessoais tratados no serviço, nos termos da Lei nº 13.709/2018 (LGPD).`,
+        `${CONTROLLER.productName} é uma plataforma de organização de viagens em família operada por ${CONTROLLER_LABEL}, que atua como controladora dos dados pessoais tratados no serviço, nos termos da Lei nº 13.709/2018 (LGPD).`,
         `Encarregado pelo tratamento de dados (DPO): ${CONTROLLER.contactEmail}. Use este canal para exercer qualquer direito descrito na seção 7.`,
       ],
     },
