@@ -473,6 +473,21 @@ create index if not exists idx_participants_wa_verification_code
   on public.participants (whatsapp_verification_code)
   where whatsapp_verification_code is not null;
 
+-- Preserve pre-existing active Beta participants that already had whatsapp_phone
+-- registered in a tenant with enabled WhatsApp integration prior to OTP rollout.
+update public.participants p
+set
+  whatsapp_opt_in = true,
+  whatsapp_verified_at = coalesce(p.whatsapp_verified_at, now())
+from public.trips t
+join public.whatsapp_configs wc
+  on wc.tenant_id = t.tenant_id
+ and wc.enabled = true
+where p.trip_id = t.id
+  and p.whatsapp_phone is not null
+  and btrim(p.whatsapp_phone) <> ''
+  and p.whatsapp_verified_at is null;
+
 create or replace function public.generate_whatsapp_verification_code(p_participant_id uuid)
 returns text
 language plpgsql
