@@ -29,37 +29,44 @@ begin
          'public.gift_cards'::regclass,
          'public.expenses'::regclass
        )
-       and pg_get_constraintdef(oid) ~* '\bcurrency(_base)?\b'
+       and pg_get_constraintdef(oid) ~* '\ycurrency(_base)?\y'
   loop
     execute format('alter table %s drop constraint if exists %I', v_rec.tbl, v_rec.conname);
   end loop;
 end $$;
 
 alter table public.trips
+  drop constraint if exists trips_currency_base_check,
   add constraint trips_currency_base_check
   check (currency_base in ('USD', 'EUR', 'BRL'));
 
 alter table public.accommodations
+  drop constraint if exists accommodations_currency_check,
   add constraint accommodations_currency_check
   check (currency in ('USD', 'EUR', 'BRL'));
 
 alter table public.flights
+  drop constraint if exists flights_currency_check,
   add constraint flights_currency_check
   check (currency in ('USD', 'EUR', 'BRL'));
 
 alter table public.transport_reservations
+  drop constraint if exists transport_reservations_currency_check,
   add constraint transport_reservations_currency_check
   check (currency in ('USD', 'EUR', 'BRL'));
 
 alter table public.itinerary_items
+  drop constraint if exists itinerary_items_currency_check,
   add constraint itinerary_items_currency_check
   check (currency is null or currency in ('USD', 'EUR', 'BRL'));
 
 alter table public.gift_cards
+  drop constraint if exists gift_cards_currency_check,
   add constraint gift_cards_currency_check
   check (currency in ('USD', 'EUR', 'BRL'));
 
 alter table public.expenses
+  drop constraint if exists expenses_currency_check,
   add constraint expenses_currency_check
   check (currency in ('USD', 'EUR', 'BRL'));
 
