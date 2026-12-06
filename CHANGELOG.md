@@ -10,6 +10,17 @@ no commit correspondente — ver "Versionamento" no `CLAUDE.md`.
 > "primeira versão" do produto — o app já estava em uso real pela família
 > (issues #18–#59, ver `roadmap-ia-issues-2026-09` na memória do projeto).
 
+## [1.9.1] - 2026-12-06
+
+### Corrigido
+- **Editar hospedagem existente (#131):** check-in e check-out são guardados
+  como data (`aaaa-mm-dd`), mas o formulário usa data e hora obrigatórias —
+  hospedagens antigas abriam com as datas em branco e o "Salvar" não fazia
+  nada. Agora abrem com 15:00 (check-in) e 11:00 (check-out).
+- **Datas dos cards de hospedagem um dia antes (#131):** a data era lida como
+  meia-noite UTC e exibida no dia anterior no fuso de Brasília. O card agora
+  mostra a data como está gravada.
+
 ## [1.9.0] - 2026-12-06
 
 ### Adicionado
