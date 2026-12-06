@@ -23,6 +23,9 @@ export const PAYMENT_METHOD_LABEL: Record<PaymentMethod, string> = {
   domestic_brl: 'Pix / boleto / empresa no Brasil (sem IOF)',
 };
 
+/** Registros anteriores à forma de pagamento (null no banco) ficam sem IOF até alguém escolher. */
+export const PAYMENT_METHOD_UNSET_LABEL = 'Não informada (sem IOF)';
+
 export const PAYMENT_METHODS = Object.keys(IOF_RATE_BY_PAYMENT_METHOD) as PaymentMethod[];
 
 export function isPaymentMethod(value: unknown): value is PaymentMethod {

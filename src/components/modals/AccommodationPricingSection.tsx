@@ -1,7 +1,7 @@
 import React from 'react';
 import { Calendar, CreditCard, Lock, TrendingUp } from 'lucide-react';
 import type { Accommodation, Currency, PaymentMethod } from '../../types/database.types';
-import { PAYMENT_METHODS, PAYMENT_METHOD_LABEL, isPaymentMethod } from '../../services/iof';
+import { PAYMENT_METHODS, PAYMENT_METHOD_LABEL, PAYMENT_METHOD_UNSET_LABEL, isPaymentMethod } from '../../services/iof';
 import {
   CURRENCY_SYMBOL,
   computeAccommodationFinancials,
@@ -17,7 +17,8 @@ export interface AccommodationPricingState {
   confirmationCode: string;
   purchaseDate: string;
   fxRateUsed: number;
-  paymentMethod: PaymentMethod;
+  /** undefined = não informado (registro anterior à forma de pagamento): sem IOF. */
+  paymentMethod: PaymentMethod | undefined;
   fxLookupLabel: string | null;
   fxLookupLoading: boolean;
 }
@@ -31,7 +32,7 @@ interface AccommodationPricingSectionProps {
   onPatch: (patch: Partial<AccommodationPricingState>) => void;
   onChangeCurrency: (currency: Currency) => void;
   onChangePurchaseDate: (dateIso: string) => void;
-  onChangePaymentMethod: (paymentMethod: PaymentMethod) => void;
+  onChangePaymentMethod: (paymentMethod: PaymentMethod | undefined) => void;
 }
 
 const CURRENCY_CARDS: { id: Currency; title: string; hint: string }[] = [
@@ -101,12 +102,13 @@ export const AccommodationPricingSection: React.FC<AccommodationPricingSectionPr
         </label>
         <select
           id="acc-payment-method"
-          value={pricing.paymentMethod}
+          value={pricing.paymentMethod ?? ''}
           onChange={e => {
-            if (isPaymentMethod(e.target.value)) onChangePaymentMethod(e.target.value);
+            onChangePaymentMethod(isPaymentMethod(e.target.value) ? e.target.value : undefined);
           }}
           className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
         >
+          <option value="">{PAYMENT_METHOD_UNSET_LABEL}</option>
           {PAYMENT_METHODS.map(method => (
             <option key={method} value={method}>
               {PAYMENT_METHOD_LABEL[method]}
@@ -116,7 +118,9 @@ export const AccommodationPricingSection: React.FC<AccommodationPricingSectionPr
         <p className="text-[10px] text-ink-400 mt-1">
           {financials.iofRate > 0
             ? `IOF de ${(financials.iofRate * 100).toLocaleString('pt-BR')}% sobre o valor em R$ (vale também para site estrangeiro que cobra em reais).`
-            : 'Sem IOF: pagamento em reais a empresa no Brasil.'}
+            : pricing.paymentMethod
+              ? 'Sem IOF: pagamento em reais a empresa no Brasil.'
+              : 'Sem IOF enquanto a forma de pagamento não for informada.'}
         </p>
       </div>
 

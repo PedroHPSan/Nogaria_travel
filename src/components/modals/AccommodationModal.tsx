@@ -121,7 +121,8 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
         confirmationCode: initialData.confirmation_code || '',
         purchaseDate: initialData.purchase_date || '',
         fxRateUsed: lockedRate,
-        paymentMethod: initialData.payment_method ?? defaultPaymentMethodFor(curr),
+        // Registro antigo sem forma de pagamento continua sem: o padrão por moeda é só para cadastro novo.
+        paymentMethod: initialData.payment_method,
         fxLookupLabel: initialData.purchase_date
           ? `Cotação registrada para ${formatBrDate(initialData.purchase_date)}`
           : null,
@@ -194,7 +195,7 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
     }
   };
 
-  const handleChangePaymentMethod = (paymentMethod: PaymentMethod) => {
+  const handleChangePaymentMethod = (paymentMethod: PaymentMethod | undefined) => {
     setPricing(prev => ({ ...prev, paymentMethod }));
   };
 
