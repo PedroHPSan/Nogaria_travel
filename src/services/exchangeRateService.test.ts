@@ -201,5 +201,39 @@ describe('exchangeRateService', () => {
         isHistoricalLocked: false,
       });
     });
+
+    it('soma o IOF da forma de pagamento ao custo real em R$', () => {
+      const rates = { USD: 5.5, EUR: 6.4 };
+      const stay = { check_in: '2026-12-11', check_out: '2026-12-15' };
+
+      // Euro flutuante no cartão internacional: 1.000 x 6,40 x 1,035
+      expect(
+        computeAccommodationFinancials({ ...stay, price_total: 1000, currency: 'EUR', payment_method: 'international_card' }, rates),
+      ).toMatchObject({ realBrlTotal: 6624, iofBrl: 224, iofRate: 0.035, effectiveRateToBrl: 6.624, isHistoricalLocked: false });
+
+      // Euro com cotação travada: IOF sobre a cotação da data da compra, não a de hoje
+      expect(
+        computeAccommodationFinancials(
+          { ...stay, price_total: 1000, currency: 'EUR', purchase_date: '2026-08-14', fx_rate_used: 6, payment_method: 'debit_prepaid' },
+          rates,
+        ),
+      ).toMatchObject({ realBrlTotal: 6210, iofBrl: 210, isHistoricalLocked: true });
+
+      // Real cobrado por site estrangeiro no cartão paga IOF; Pix a empresa no Brasil não
+      expect(
+        computeAccommodationFinancials({ ...stay, price_total: 4000, currency: 'BRL', payment_method: 'international_card' }, rates),
+      ).toMatchObject({ realBrlTotal: 4140, iofBrl: 140, dailyBrl: 1035 });
+      expect(
+        computeAccommodationFinancials({ ...stay, price_total: 4000, currency: 'BRL', payment_method: 'domestic_brl' }, rates),
+      ).toMatchObject({ realBrlTotal: 4000, iofBrl: 0 });
+
+      // amount_brl travado já inclui o IOF: não soma de novo
+      expect(
+        computeAccommodationFinancials(
+          { ...stay, price_total: 1000, currency: 'EUR', purchase_date: '2026-08-14', fx_rate_used: 6, amount_brl: 6210, payment_method: 'international_card' },
+          rates,
+        ),
+      ).toMatchObject({ realBrlTotal: 6210, iofBrl: 210 });
+    });
   });
 });

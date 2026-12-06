@@ -88,4 +88,13 @@ describe('accommodationMapper', () => {
     expect(serialized.fx_rate_used).toBe(6.142);
     expect(serialized.amount_brl).toBe(5834.9);
   });
+
+  it('preserva a forma de pagamento e descarta valor desconhecido vindo do banco', () => {
+    const domain = accommodationFromRow({ ...mockRow, payment_method: 'international_card' });
+    expect(domain.payment_method).toBe('international_card');
+    expect(accommodationToInsert(domain).payment_method).toBe('international_card');
+
+    expect(accommodationFromRow({ ...mockRow, payment_method: 'boleto' }).payment_method).toBeUndefined();
+    expect(accommodationToInsert(accommodationFromRow({ ...mockRow, payment_method: null })).payment_method).toBeNull();
+  });
 });

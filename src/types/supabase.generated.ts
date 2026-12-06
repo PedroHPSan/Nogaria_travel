@@ -60,6 +60,7 @@ export type Database = {
           name: string
           notes: string | null
           parking_fee_per_night: number | null
+          payment_method: string | null
           place_id: string | null
           price_total: number
           purchase_date: string | null
@@ -94,6 +95,7 @@ export type Database = {
           name: string
           notes?: string | null
           parking_fee_per_night?: number | null
+          payment_method?: string | null
           place_id?: string | null
           price_total?: number
           purchase_date?: string | null
@@ -128,6 +130,7 @@ export type Database = {
           name?: string
           notes?: string | null
           parking_fee_per_night?: number | null
+          payment_method?: string | null
           place_id?: string | null
           price_total?: number
           purchase_date?: string | null
