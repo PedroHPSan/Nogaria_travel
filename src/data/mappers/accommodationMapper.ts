@@ -18,7 +18,10 @@ export interface AccommodationRow {
   resort_fee_per_night: number | string | null;
   parking_fee_per_night: number | string | null;
   is_breakfast_included: boolean;
-  currency: 'USD' | 'BRL';
+  currency: Currency;
+  purchase_date?: string | null;
+  fx_rate_used?: number | string | null;
+  amount_brl?: number | string | null;
   status: Accommodation['status'];
   replacement_reason: string | null;
   linked_decision_id: string | null;
@@ -48,6 +51,9 @@ export function accommodationFromRow(row: AccommodationRow): Accommodation {
     parking_fee_per_night: row.parking_fee_per_night !== null && row.parking_fee_per_night !== undefined ? Number(row.parking_fee_per_night) : undefined,
     is_breakfast_included: Boolean(row.is_breakfast_included),
     currency: (row.currency as Currency) || 'USD',
+    purchase_date: row.purchase_date ?? undefined,
+    fx_rate_used: row.fx_rate_used !== null && row.fx_rate_used !== undefined ? Number(row.fx_rate_used) : undefined,
+    amount_brl: row.amount_brl !== null && row.amount_brl !== undefined ? Number(row.amount_brl) : undefined,
     status: row.status,
     replacement_reason: row.replacement_reason ?? undefined,
     linked_decision_id: row.linked_decision_id ?? undefined,
@@ -77,6 +83,9 @@ export function accommodationToInsert(acc: Accommodation): AccommodationRow {
     parking_fee_per_night: acc.parking_fee_per_night ?? null,
     is_breakfast_included: acc.is_breakfast_included,
     currency: acc.currency,
+    purchase_date: acc.purchase_date ?? null,
+    fx_rate_used: acc.fx_rate_used ?? null,
+    amount_brl: acc.amount_brl ?? null,
     status: acc.status,
     replacement_reason: acc.replacement_reason ?? null,
     linked_decision_id: acc.linked_decision_id ?? null,

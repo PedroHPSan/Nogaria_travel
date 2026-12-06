@@ -1,6 +1,19 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { BaseModal } from './BaseModal';
-import type { Accommodation, Participant } from '../../types/database.types';
+import {
+  AccommodationPricingSection,
+  type AccommodationPricingState,
+} from './AccommodationPricingSection';
+import type { Accommodation, Currency, Participant } from '../../types/database.types';
+import {
+  CARD_IOF_RATE,
+  DEFAULT_EUR_EXCHANGE_RATE,
+  DEFAULT_EXCHANGE_RATE,
+  cardEffectiveRate,
+  type ExchangeRateInfo,
+  type ForeignCurrency,
+  type FxRatesMap,
+} from '../../services/exchangeRateService';
 
 const ACCOMMODATION_STATUS_OPTIONS: readonly Accommodation['status'][] = ['confirmed', 'planning', 'replaced', 'cancelled'];
 
@@ -11,6 +24,22 @@ interface AccommodationModalProps {
   initialData?: Accommodation | null;
   participants: Participant[];
   tripId: string;
+  defaultCurrency?: Currency;
+  defaultCity?: string;
+  defaultCheckIn?: string;
+  defaultCheckOut?: string;
+  spotRates?: FxRatesMap;
+  lookupHistoricalRate?: (currency: ForeignCurrency, purchaseDateIso: string) => Promise<ExchangeRateInfo>;
+}
+
+const DEFAULT_RATES: FxRatesMap = {
+  USD: DEFAULT_EXCHANGE_RATE,
+  EUR: DEFAULT_EUR_EXCHANGE_RATE,
+};
+
+function formatBrDate(isoDate: string): string {
+  const [y, m, d] = isoDate.slice(0, 10).split('-');
+  return y && m && d ? `${d}/${m}/${y}` : isoDate;
 }
 
 export const AccommodationModal: React.FC<AccommodationModalProps> = ({
@@ -19,7 +48,13 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
   onSave,
   initialData,
   participants,
-  tripId
+  tripId,
+  defaultCurrency = 'USD',
+  defaultCity = '',
+  defaultCheckIn = '',
+  defaultCheckOut = '',
+  spotRates = DEFAULT_RATES,
+  lookupHistoricalRate,
 }) => {
   const [name, setName] = useState('');
   const [chain, setChain] = useState('');
@@ -27,64 +62,160 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
   const [city, setCity] = useState('');
   const [checkIn, setCheckIn] = useState('');
   const [checkOut, setCheckOut] = useState('');
-  const [confirmationCode, setConfirmationCode] = useState('');
   const [selectedGuests, setSelectedGuests] = useState<string[]>([]);
   const [roomType, setRoomType] = useState('');
-  const [priceTotal, setPriceTotal] = useState<number | ''>(0);
-  const [resortFee, setResortFee] = useState<number | ''>(0);
-  const [parkingFee, setParkingFee] = useState<number | ''>(0);
   const [isBreakfastIncluded, setIsBreakfastIncluded] = useState(false);
-  const [status, setStatus] = useState<'confirmed' | 'planning' | 'replaced' | 'cancelled'>('confirmed');
+  const [status, setStatus] = useState<Accommodation['status']>('confirmed');
   const [replacementReason, setReplacementReason] = useState('');
   const [notes, setNotes] = useState('');
+  const [pricing, setPricing] = useState<AccommodationPricingState>({
+    currency: defaultCurrency,
+    priceTotal: 0,
+    resortFee: 0,
+    parkingFee: 0,
+    confirmationCode: '',
+    purchaseDate: '',
+    fxRateUsed: defaultCurrency === 'EUR' ? spotRates.EUR : spotRates.USD,
+    iofApplied: false,
+    fxLookupLabel: null,
+    fxLookupLoading: false,
+  });
+
+  const baseRateRef = useRef<number>(spotRates.EUR);
+  const lookupSeqRef = useRef(0);
 
   useEffect(() => {
+    if (!isOpen) return;
     if (initialData) {
+      const curr = initialData.currency || 'USD';
+      const initialSpot = curr === 'EUR' ? spotRates.EUR : spotRates.USD;
+      const lockedRate = initialData.fx_rate_used && initialData.fx_rate_used > 0 ? initialData.fx_rate_used : initialSpot;
+      baseRateRef.current = lockedRate;
       setName(initialData.name || '');
       setChain(initialData.chain || '');
       setAddress(initialData.address || '');
       setCity(initialData.city || '');
       setCheckIn(initialData.check_in || '');
       setCheckOut(initialData.check_out || '');
-      setConfirmationCode(initialData.confirmation_code || '');
       setSelectedGuests(initialData.guest_ids || []);
       setRoomType(initialData.room_type || '');
-      setPriceTotal(initialData.price_total ?? 0);
-      setResortFee(initialData.resort_fee_per_night ?? 0);
-      setParkingFee(initialData.parking_fee_per_night ?? 0);
       setIsBreakfastIncluded(initialData.is_breakfast_included || false);
       setStatus(initialData.status || 'confirmed');
       setReplacementReason(initialData.replacement_reason || '');
       setNotes(initialData.notes || '');
+      setPricing({
+        currency: curr,
+        priceTotal: initialData.price_total ?? 0,
+        resortFee: initialData.resort_fee_per_night ?? 0,
+        parkingFee: initialData.parking_fee_per_night ?? 0,
+        confirmationCode: initialData.confirmation_code || '',
+        purchaseDate: initialData.purchase_date || '',
+        fxRateUsed: lockedRate,
+        iofApplied: false,
+        fxLookupLabel: initialData.purchase_date
+          ? `Cotação registrada para ${formatBrDate(initialData.purchase_date)}`
+          : null,
+        fxLookupLoading: false,
+      });
     } else {
+      const initialSpot = defaultCurrency === 'EUR' ? spotRates.EUR : spotRates.USD;
+      baseRateRef.current = initialSpot;
       setName('');
       setChain('');
       setAddress('');
-      setCity('Orlando');
-      setCheckIn('2026-09-01T15:00');
-      setCheckOut('2026-09-12T11:00');
-      setConfirmationCode('');
+      setCity(defaultCity);
+      setCheckIn(defaultCheckIn ? `${defaultCheckIn.slice(0, 10)}T15:00` : '2026-12-11T15:00');
+      setCheckOut(defaultCheckOut ? `${defaultCheckOut.slice(0, 10)}T11:00` : '2026-12-15T11:00');
       setSelectedGuests(participants.map(p => p.id));
       setRoomType('Quarto Padrão');
-      setPriceTotal(1000);
-      setResortFee(0);
-      setParkingFee(0);
       setIsBreakfastIncluded(false);
       setStatus('confirmed');
       setReplacementReason('');
       setNotes('');
+      setPricing({
+        currency: defaultCurrency,
+        priceTotal: 0,
+        resortFee: 0,
+        parkingFee: 0,
+        confirmationCode: '',
+        purchaseDate: '',
+        fxRateUsed: initialSpot,
+        iofApplied: false,
+        fxLookupLabel: null,
+        fxLookupLoading: false,
+      });
     }
-  }, [initialData, isOpen, participants]);
+  }, [initialData, isOpen, participants, defaultCurrency, defaultCity, defaultCheckIn, defaultCheckOut, spotRates.EUR, spotRates.USD]);
+
+  const fetchRateFor = async (foreignCurrency: ForeignCurrency, dateIso: string) => {
+    if (!dateIso || !lookupHistoricalRate) return;
+    const seq = ++lookupSeqRef.current;
+    setPricing(prev => ({ ...prev, fxLookupLoading: true }));
+    const info = await lookupHistoricalRate(foreignCurrency, dateIso);
+    if (seq !== lookupSeqRef.current) return;
+
+    baseRateRef.current = info.rate;
+    const sourceLabel = info.source === 'ptax' ? 'PTAX BCB' : info.source === 'market' ? 'Mercado' : 'Referência';
+    setPricing(prev => ({
+      ...prev,
+      fxRateUsed: prev.iofApplied ? cardEffectiveRate(info.rate) : info.rate,
+      fxLookupLoading: false,
+      fxLookupLabel: `${sourceLabel} (${formatBrDate(info.lastUpdated)}): 1 ${foreignCurrency} = R$ ${info.rate.toFixed(4)}`,
+    }));
+  };
+
+  const handleChangeCurrency = (nextCurrency: Currency) => {
+    const nextSpot = nextCurrency === 'EUR' ? spotRates.EUR : nextCurrency === 'USD' ? spotRates.USD : 1;
+    baseRateRef.current = nextSpot;
+    setPricing(prev => ({
+      ...prev,
+      currency: nextCurrency,
+      fxRateUsed: nextCurrency === 'BRL' ? 1 : (prev.iofApplied ? cardEffectiveRate(nextSpot) : nextSpot),
+      fxLookupLabel: null,
+    }));
+    if (nextCurrency !== 'BRL' && pricing.purchaseDate) {
+      void fetchRateFor(nextCurrency, pricing.purchaseDate);
+    }
+  };
+
+  const handleChangePurchaseDate = (dateIso: string) => {
+    setPricing(prev => ({ ...prev, purchaseDate: dateIso, fxLookupLabel: dateIso ? prev.fxLookupLabel : null }));
+    if (dateIso && pricing.currency !== 'BRL') {
+      void fetchRateFor(pricing.currency, dateIso);
+    }
+  };
+
+  const handleToggleIof = () => {
+    setPricing(prev => {
+      const nextIof = !prev.iofApplied;
+      const base = prev.iofApplied ? Number((prev.fxRateUsed / (1 + CARD_IOF_RATE)).toFixed(4)) : prev.fxRateUsed;
+      baseRateRef.current = base;
+      return {
+        ...prev,
+        iofApplied: nextIof,
+        fxRateUsed: nextIof ? cardEffectiveRate(base) : base,
+      };
+    });
+  };
 
   const toggleGuest = (id: string) => {
     setSelectedGuests(prev =>
-      prev.includes(id) ? prev.filter(gId => gId !== id) : [...prev, id]
+      prev.includes(id) ? prev.filter(gId => gId !== id) : [...prev, id],
     );
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !city.trim()) return;
+
+    const total = pricing.priceTotal !== '' ? Number(pricing.priceTotal) : 0;
+    const hasPurchaseDate = Boolean(pricing.purchaseDate);
+    const fxRate = pricing.currency === 'BRL' ? 1 : (hasPurchaseDate && pricing.fxRateUsed > 0 ? pricing.fxRateUsed : undefined);
+    const amountBrl = pricing.currency === 'BRL'
+      ? Number(total.toFixed(2))
+      : fxRate !== undefined
+        ? Number((total * fxRate).toFixed(2))
+        : undefined;
 
     onSave({
       trip_id: tripId,
@@ -94,17 +225,20 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
       city: city.trim(),
       check_in: checkIn,
       check_out: checkOut,
-      confirmation_code: confirmationCode.trim() || undefined,
+      confirmation_code: pricing.confirmationCode.trim() || undefined,
       guest_ids: selectedGuests,
       room_type: roomType.trim() || undefined,
-      price_total: priceTotal !== '' ? Number(priceTotal) : 0,
-      resort_fee_per_night: resortFee !== '' ? Number(resortFee) : 0,
-      parking_fee_per_night: parkingFee !== '' ? Number(parkingFee) : 0,
+      price_total: total,
+      resort_fee_per_night: pricing.resortFee !== '' ? Number(pricing.resortFee) : 0,
+      parking_fee_per_night: pricing.parkingFee !== '' ? Number(pricing.parkingFee) : 0,
       is_breakfast_included: isBreakfastIncluded,
-      currency: 'USD',
-      status: status,
+      currency: pricing.currency,
+      purchase_date: pricing.purchaseDate || undefined,
+      fx_rate_used: fxRate,
+      amount_brl: amountBrl,
+      status,
       replacement_reason: status === 'replaced' ? replacementReason.trim() : undefined,
-      notes: notes.trim() || undefined
+      notes: notes.trim() || undefined,
     });
     onClose();
   };
@@ -114,7 +248,7 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       title={initialData ? 'Editar Hospedagem' : 'Cadastrar Hospedagem'}
-      subtitle="Cadastre hotéis, resorts e histórico de hospedagens substituídas."
+      subtitle="Escolha se a reserva foi paga em Reais (R$) ou em Euro/Dólar com trava cambial pela data da compra."
     >
       <form onSubmit={handleSubmit} className="space-y-4 text-xs">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -125,7 +259,7 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
               required
               value={name}
               onChange={e => setName(e.target.value)}
-              placeholder="Ex: Disney All-Star Movies / Four Points FLL"
+              placeholder="Ex: Hotel Urban Madrid / Artemide Roma"
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
             />
           </div>
@@ -136,7 +270,7 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
               type="text"
               value={chain}
               onChange={e => setChain(e.target.value)}
-              placeholder="Ex: Disney Parks & Resorts / Marriott"
+              placeholder="Ex: NH Hotels / Marriott / Airbnb"
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
             />
           </div>
@@ -149,7 +283,7 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
               type="text"
               value={address}
               onChange={e => setAddress(e.target.value)}
-              placeholder="Ex: 1901 West Buena Vista Drive, Lake Buena Vista, FL"
+              placeholder="Ex: Carrera de San Jerónimo, 34, Madrid"
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
             />
           </div>
@@ -161,7 +295,7 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
               required
               value={city}
               onChange={e => setCity(e.target.value)}
-              placeholder="Ex: Orlando / Fort Lauderdale"
+              placeholder="Ex: Madrid / Roma / Orlando"
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
             />
           </div>
@@ -215,54 +349,17 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div>
-            <label className="block text-ink-300 font-semibold mb-1">Valor Total (US$)</label>
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              value={priceTotal}
-              onChange={e => setPriceTotal(e.target.value === '' ? '' : Number(e.target.value))}
-              className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500 font-semibold text-success-400"
-            />
-          </div>
-
-          <div>
-            <label className="block text-ink-300 font-semibold mb-1">Resort Fee / dia</label>
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              value={resortFee}
-              onChange={e => setResortFee(e.target.value === '' ? '' : Number(e.target.value))}
-              className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
-            />
-          </div>
-
-          <div>
-            <label className="block text-ink-300 font-semibold mb-1">Estacionamento / dia</label>
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              value={parkingFee}
-              onChange={e => setParkingFee(e.target.value === '' ? '' : Number(e.target.value))}
-              className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
-            />
-          </div>
-
-          <div>
-            <label className="block text-ink-300 font-semibold mb-1">Código Confirmação</label>
-            <input
-              type="text"
-              value={confirmationCode}
-              onChange={e => setConfirmationCode(e.target.value)}
-              placeholder="Ex: DSNY-994821"
-              className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500 uppercase font-mono font-bold"
-            />
-          </div>
-        </div>
+        <AccommodationPricingSection
+          pricing={pricing}
+          checkIn={checkIn}
+          checkOut={checkOut}
+          status={status}
+          spotRates={spotRates}
+          onPatch={patch => setPricing(prev => ({ ...prev, ...patch }))}
+          onChangeCurrency={handleChangeCurrency}
+          onChangePurchaseDate={handleChangePurchaseDate}
+          onToggleIof={handleToggleIof}
+        />
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="p-3 rounded-xl bg-ink-950/60 border border-ink-800 flex items-center gap-2">
@@ -303,7 +400,7 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
               type="text"
               value={replacementReason}
               onChange={e => setReplacementReason(e.target.value)}
-              placeholder="Ex: Substituído pelo Four Points para garantir proximidade do aeroporto FLL."
+              placeholder="Ex: Substituído por opção mais próxima do centro histórico."
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-warning-500/40 text-warning-200 focus:outline-none focus:border-warning-500"
             />
           </div>
@@ -315,7 +412,7 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
             rows={2}
             value={notes}
             onChange={e => setNotes(e.target.value)}
-            placeholder="Ex: Quarto temático próximo à área da piscina."
+            placeholder="Ex: Cancelamento grátis até 7 dias antes / Quarto família."
             className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
           />
         </div>

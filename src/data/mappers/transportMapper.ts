@@ -14,7 +14,7 @@ export interface TransportReservationRow {
   dropoff_time: string;
   confirmation_code: string | null;
   price_total: number | string;
-  currency: 'USD' | 'BRL';
+  currency: Currency;
   status: TransportReservation['status'];
   requires_followup_transport: boolean;
   notes: string | null;

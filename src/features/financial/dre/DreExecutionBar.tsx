@@ -27,8 +27,8 @@ export const DreExecutionBar: React.FC<DreExecutionBarProps> = ({
     </div>
     <div className="w-full bg-ink-900 h-3 rounded-full overflow-hidden flex">
       {dreResult.categories.map(c => {
-        const val = currency === 'BRL' ? c.actual_brl : c.actual_usd;
-        const total = currency === 'BRL' ? dreResult.total_planned_brl : dreResult.total_planned_usd;
+        const val = currency === 'USD' ? c.actual_usd : c.actual_brl;
+        const total = currency === 'USD' ? dreResult.total_planned_usd : dreResult.total_planned_brl;
         const pct = total > 0 ? (val / total) * 100 : 0;
         if (pct <= 0) return null;
         return (

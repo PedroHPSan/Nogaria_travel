@@ -18,7 +18,7 @@ export interface FlightRow {
   price_cash: number | string | null;
   price_points: number | string | null;
   taxes_amount: number | string | null;
-  currency: 'USD' | 'BRL';
+  currency: Currency;
   status: Flight['status'];
   file_url: string | null;
   notes: string | null;

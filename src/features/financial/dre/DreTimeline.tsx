@@ -1,6 +1,8 @@
 import React from 'react';
 import type { DreGlobalResult } from '../../../services/dreEngine';
 import { Plane, Utensils } from 'lucide-react';
+import type { Currency } from '../../../types/database.types';
+import { CURRENCY_SYMBOL } from '../../../services/exchangeRateService';
 import {
   ResponsiveContainer,
   BarChart,
@@ -19,7 +21,7 @@ interface DreTimelineProps {
   formatVal: (valUsd: number, valBrl: number) => string;
   chartCategoryData: { name: string; Planejado: number; Realizado: number; A_Provisionar: number }[];
   pieData: { name: string; value: number; color: string }[];
-  currency: 'USD' | 'BRL';
+  currency: Currency;
 }
 
 export const DreTimeline: React.FC<DreTimelineProps> = ({
@@ -149,7 +151,7 @@ export const DreTimeline: React.FC<DreTimelineProps> = ({
                   formatter={(val: number | string | readonly (number | string)[] | undefined) => {
                     const num = Number(Array.isArray(val) ? val[0] : (val ?? 0));
                     return [
-                      `${currency === 'BRL' ? 'R$' : 'US$'} ${num.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`,
+                      `${CURRENCY_SYMBOL[currency]} ${num.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`,
                       'Realizado'
                     ];
                   }}

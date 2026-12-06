@@ -123,7 +123,7 @@ async function handleSaveTripIdea(ctx: ToolContext, args: Record<string, unknown
 interface ParsedExpenseArgs {
   description: string;
   amount: number;
-  currency: 'USD' | 'BRL';
+  currency: 'USD' | 'EUR' | 'BRL';
   category: string;
   date: string;
   paidByName: string | null;
@@ -133,8 +133,8 @@ function parseExpenseArgs(args: Record<string, unknown>, todayIso: string): Pars
   const description = requireString(args, 'description');
   const amount = requirePositiveNumber(args, 'amount');
   const currencyArg = optionalString(args, 'currency');
-  if (currencyArg && currencyArg !== 'USD' && currencyArg !== 'BRL') {
-    throw new Error('Argumento inválido: currency deve ser USD ou BRL.');
+  if (currencyArg && currencyArg !== 'USD' && currencyArg !== 'EUR' && currencyArg !== 'BRL') {
+    throw new Error('Argumento inválido: currency deve ser USD, EUR ou BRL.');
   }
   const category = optionalString(args, 'category') ?? 'other';
   if (!(EXPENSE_CATEGORIES as readonly string[]).includes(category)) {
@@ -143,7 +143,7 @@ function parseExpenseArgs(args: Record<string, unknown>, todayIso: string): Pars
   return {
     description,
     amount,
-    currency: (currencyArg as 'USD' | 'BRL' | null) ?? 'USD',
+    currency: (currencyArg as 'USD' | 'EUR' | 'BRL' | null) ?? 'USD',
     category,
     date: optionalDate(args, 'date') ?? todayIso,
     paidByName: optionalString(args, 'paid_by'),
@@ -166,9 +166,11 @@ async function prepareAddExpense(ctx: ToolContext, args: Record<string, unknown>
 
   const parsed = parseExpenseArgs(args, ctx.todayIso);
   const payer = parsed.paidByName ? findParticipant(ctx.participants, parsed.paidByName)[0] : sender;
-  const exchangeRate = await resolveExchangeRate(ctx.supabase, ctx.todayIso);
-  const amountUsd = parsed.currency === 'USD' ? parsed.amount : parsed.amount / exchangeRate;
+  const usdRate = await resolveExchangeRate(ctx.supabase, ctx.todayIso, 'USD-BRL');
+  const eurRate = parsed.currency === 'EUR' ? await resolveExchangeRate(ctx.supabase, ctx.todayIso, 'EUR-BRL') : usdRate;
+  const exchangeRate = parsed.currency === 'EUR' ? eurRate : usdRate;
   const amountBrl = parsed.currency === 'BRL' ? parsed.amount : parsed.amount * exchangeRate;
+  const amountUsd = parsed.currency === 'USD' ? parsed.amount : amountBrl / usdRate;
 
   const preview = `Registrar gasto de ${parsed.currency} ${parsed.amount.toFixed(2)} ("${parsed.description}", categoria ${parsed.category}) pago por ${payer.nickname ?? payer.full_name} em ${parsed.date}?`;
   return {

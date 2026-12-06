@@ -48,6 +48,7 @@ declare
     "destination_main": "Espanha e Roma",
     "start_date": "2026-12-11",
     "end_date": "2026-12-31",
+    "currency_base": "EUR",
     "status": "confirmed",
     "bot_timezone": "Europe/Madrid"
   },
@@ -2307,14 +2308,16 @@ begin
     end if;
   end if;
 
-  insert into public.trips (id, tenant_id, title, destination_main, start_date, end_date, status)
+  insert into public.trips (id, tenant_id, title, destination_main, start_date, end_date, currency_base, status)
   values (c_trip, v_tenant, d->'viagem'->>'title', d->'viagem'->>'destination_main',
-          (d->'viagem'->>'start_date')::date, (d->'viagem'->>'end_date')::date, d->'viagem'->>'status')
+          (d->'viagem'->>'start_date')::date, (d->'viagem'->>'end_date')::date,
+          coalesce(nullif(d->'viagem'->>'currency_base', ''), 'EUR'), d->'viagem'->>'status')
   on conflict (id) do update
      set title = excluded.title,
          destination_main = excluded.destination_main,
          start_date = excluded.start_date,
          end_date = excluded.end_date,
+         currency_base = excluded.currency_base,
          updated_at = now();
 
   -- 2. Participantes ----------------------------------------------------------
@@ -2477,12 +2480,12 @@ begin
               and f.destination_airport = x.destination_airport and f.departure_time = x.departure_time);
 
   insert into public.accommodations (trip_id, name, chain, address, city, check_in, check_out,
-                                     check_in_time, check_out_time, guest_ids, status, is_breakfast_included, notes)
+                                     check_in_time, check_out_time, guest_ids, currency, status, is_breakfast_included, notes)
   select c_trip, x.name, x.chain, x.address, x.city, x.check_in, x.check_out,
-         x.check_in_time, x.check_out_time, v_todos, x.status, x.is_breakfast_included, x.notes
+         x.check_in_time, x.check_out_time, v_todos, coalesce(nullif(x.currency, ''), 'EUR'), x.status, x.is_breakfast_included, x.notes
     from jsonb_to_recordset(d->'hospedagens') as x(
            name text, chain text, address text, city text, check_in date, check_out date,
-           check_in_time time, check_out_time time, status text, is_breakfast_included boolean, notes text)
+           check_in_time time, check_out_time time, currency text, status text, is_breakfast_included boolean, notes text)
    where not exists (select 1 from public.accommodations a where a.trip_id = c_trip and a.name = x.name);
 
   -- 6. Mensagens do assessor ---------------------------------------------------

@@ -59,16 +59,17 @@ describe('itineraryPlannerSchemas', () => {
     expect(extracted?.items[0].missing_fields).toEqual(['date', 'city']);
   });
 
-  it('normaliza moedas fora de USD/BRL para null e preserva Moeda original em notes', () => {
+  it('preserva USD/EUR/BRL e normaliza outras moedas para null em notes', () => {
     expect(normalizeDraftCurrency('usd', 'Ingresso')).toEqual({ currency: 'USD', notes: 'Ingresso' });
+    expect(normalizeDraftCurrency('eur', 'Museu do Louvre')).toEqual({ currency: 'EUR', notes: 'Museu do Louvre' });
     expect(normalizeDraftCurrency('BRL', undefined)).toEqual({ currency: 'BRL', notes: undefined });
-    expect(normalizeDraftCurrency('EUR', 'Museu do Louvre')).toEqual({
+    expect(normalizeDraftCurrency('GBP', 'Torre de Londres')).toEqual({
       currency: null,
-      notes: 'Museu do Louvre | Moeda original: EUR',
+      notes: 'Torre de Londres | Moeda original: GBP',
     });
-    expect(normalizeDraftCurrency('EUR', 'Museu do Louvre | Moeda original: EUR')).toEqual({
+    expect(normalizeDraftCurrency('GBP', 'Torre de Londres | Moeda original: GBP')).toEqual({
       currency: null,
-      notes: 'Museu do Louvre | Moeda original: EUR',
+      notes: 'Torre de Londres | Moeda original: GBP',
     });
 
     const drafts = parseDraftItems([
@@ -91,8 +92,8 @@ describe('itineraryPlannerSchemas', () => {
     ]);
 
     expect(drafts).toHaveLength(2);
-    expect(drafts[0].currency).toBeNull();
-    expect(drafts[0].notes).toBe('Entrada pela pirâmide | Moeda original: EUR');
+    expect(drafts[0].currency).toBe('EUR');
+    expect(drafts[0].notes).toBe('Entrada pela pirâmide');
     expect(drafts[1].currency).toBe('USD');
   });
 

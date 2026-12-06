@@ -3,6 +3,18 @@ import { BaseModal } from './BaseModal';
 import { DEFAULT_CATEGORY_META } from '../../services/dreEngine';
 import type { Expense, Currency } from '../../types/database.types';
 import { Save, RefreshCw } from 'lucide-react';
+import { CURRENCY_SYMBOL, DEFAULT_EUR_EXCHANGE_RATE } from '../../services/exchangeRateService';
+
+const BUDGET_CATEGORIES: readonly Expense['category'][] = [
+  'flight',
+  'accommodation',
+  'tickets',
+  'transport',
+  'food',
+  'shopping',
+  'services',
+  'other',
+];
 
 interface BudgetGoalModalProps {
   isOpen: boolean;
@@ -11,6 +23,8 @@ interface BudgetGoalModalProps {
   onSaveGoals: (goals: Partial<Record<Expense['category'], number>>) => void;
   currency: Currency;
   exchangeRate: number;
+  eurExchangeRate?: number;
+  activeForeignCurrency?: 'USD' | 'EUR';
 }
 
 export const BudgetGoalModal: React.FC<BudgetGoalModalProps> = ({
@@ -19,18 +33,14 @@ export const BudgetGoalModal: React.FC<BudgetGoalModalProps> = ({
   currentGoals,
   onSaveGoals,
   currency,
-  exchangeRate
+  exchangeRate,
+  eurExchangeRate = DEFAULT_EUR_EXCHANGE_RATE,
+  activeForeignCurrency = 'USD',
 }) => {
-  const categories: Expense['category'][] = [
-    'flight',
-    'accommodation',
-    'tickets',
-    'transport',
-    'food',
-    'shopping',
-    'services',
-    'other'
-  ];
+  const safeUsd = exchangeRate > 0 ? exchangeRate : 5.62;
+  const safeEur = eurExchangeRate > 0 ? eurExchangeRate : DEFAULT_EUR_EXCHANGE_RATE;
+  const activeRate = currency === 'EUR' ? safeEur : safeUsd;
+  const symbol = CURRENCY_SYMBOL[currency];
 
   const [formGoals, setFormGoals] = useState<Record<Expense['category'], number>>({
     flight: 0,
@@ -56,14 +66,19 @@ export const BudgetGoalModal: React.FC<BudgetGoalModalProps> = ({
         other: 0,
       };
 
-      categories.forEach(cat => {
+      BUDGET_CATEGORIES.forEach(cat => {
         const valUsd = currentGoals[cat] || 0;
-        initial[cat] = currency === 'BRL' ? Math.round(valUsd * exchangeRate) : Math.round(valUsd);
+        initial[cat] =
+          currency === 'BRL'
+            ? Math.round(valUsd * safeUsd)
+            : currency === 'EUR'
+              ? Math.round((valUsd * safeUsd) / safeEur)
+              : Math.round(valUsd);
       });
 
       setFormGoals(initial);
     }
-  }, [isOpen, currentGoals, currency, exchangeRate]);
+  }, [isOpen, currentGoals, currency, safeUsd, safeEur]);
 
   const handleChange = (cat: Expense['category'], val: number) => {
     setFormGoals(prev => ({
@@ -85,8 +100,13 @@ export const BudgetGoalModal: React.FC<BudgetGoalModalProps> = ({
     };
 
     const res: Record<Expense['category'], number> = { ...formGoals };
-    categories.forEach(cat => {
-      res[cat] = currency === 'BRL' ? Math.round(defaultsUsd[cat] * exchangeRate) : defaultsUsd[cat];
+    BUDGET_CATEGORIES.forEach(cat => {
+      res[cat] =
+        currency === 'BRL'
+          ? Math.round(defaultsUsd[cat] * safeUsd)
+          : currency === 'EUR'
+            ? Math.round((defaultsUsd[cat] * safeUsd) / safeEur)
+            : defaultsUsd[cat];
     });
     setFormGoals(res);
   };
@@ -95,30 +115,35 @@ export const BudgetGoalModal: React.FC<BudgetGoalModalProps> = ({
     e.preventDefault();
     const convertedGoals: Partial<Record<Expense['category'], number>> = {};
 
-    categories.forEach(cat => {
+    BUDGET_CATEGORIES.forEach(cat => {
       const val = formGoals[cat] || 0;
-      convertedGoals[cat] = currency === 'BRL' ? val / exchangeRate : val;
+      convertedGoals[cat] =
+        currency === 'BRL'
+          ? val / safeUsd
+          : currency === 'EUR'
+            ? (val * safeEur) / safeUsd
+            : val;
     });
 
     onSaveGoals(convertedGoals);
     onClose();
   };
 
-  const totalBudget = categories.reduce((sum, cat) => sum + (formGoals[cat] || 0), 0);
+  const totalBudget = BUDGET_CATEGORIES.reduce((sum, cat) => sum + (formGoals[cat] || 0), 0);
 
   return (
     <BaseModal
       isOpen={isOpen}
       onClose={onClose}
       title="Ajustar Metas de Provisionamento & Orçamento Planejado"
-      subtitle={`Defina quanto o grupo planeja gastar por categoria da DRE em ${currency} (Câmbio R$ ${exchangeRate.toFixed(2)}).`}
+      subtitle={`Defina quanto o grupo planeja gastar por categoria da DRE em ${currency} (Câmbio R$ ${activeRate.toFixed(2)}).`}
     >
       <form onSubmit={handleSubmit} className="space-y-4 text-xs">
         <div className="flex items-center justify-between p-3 rounded-xl bg-info-950/40 border border-info-500/20">
           <div>
             <span className="text-ink-400 font-medium">Orçamento Total Planejado:</span>
             <div className="text-xl font-extrabold text-info-400">
-              {currency === 'BRL' ? `R$ ${totalBudget.toLocaleString('pt-BR')}` : `US$ ${totalBudget.toLocaleString('en-US')}`}
+              {symbol} {totalBudget.toLocaleString('pt-BR')}
             </div>
           </div>
           <button
@@ -132,22 +157,24 @@ export const BudgetGoalModal: React.FC<BudgetGoalModalProps> = ({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[50vh] overflow-y-auto pr-1">
-          {categories.map(cat => {
+          {BUDGET_CATEGORIES.map(cat => {
             const meta = DEFAULT_CATEGORY_META[cat];
             const currentVal = formGoals[cat] || 0;
-            const convertedOther = currency === 'BRL' ? currentVal / exchangeRate : currentVal * exchangeRate;
+            const brlRefRate = activeForeignCurrency === 'EUR' ? safeEur : safeUsd;
+            const brlRefSymbol = activeForeignCurrency === 'EUR' ? '€' : 'US$';
+            const convertedVal = currency === 'BRL' ? currentVal / brlRefRate : currentVal * activeRate;
 
             return (
               <div key={cat} className="p-3 rounded-xl bg-ink-950 border border-ink-800 space-y-1.5">
                 <div className="flex items-center justify-between">
                   <label className="font-bold text-ink-200">{meta.label}</label>
                   <span className="text-[10px] text-ink-400">
-                    ≈ {currency === 'BRL' ? `US$ ${convertedOther.toFixed(0)}` : `R$ ${convertedOther.toFixed(0)}`}
+                    ≈ {currency === 'BRL' ? `${brlRefSymbol} ${convertedVal.toFixed(0)}` : `R$ ${convertedVal.toFixed(0)}`}
                   </span>
                 </div>
                 <div className="relative">
                   <span className="absolute left-3 top-2 font-bold text-ink-400">
-                    {currency === 'BRL' ? 'R$' : 'US$'}
+                    {symbol}
                   </span>
                   <input
                     type="number"

@@ -190,29 +190,35 @@ export function resolveDigestTriggers(input: {
  * valor efetivamente usado em produção, só o último recurso.
  */
 export const DEFAULT_EXCHANGE_RATE = 5.62;
+export const DEFAULT_EUR_EXCHANGE_RATE = 6.18;
 const MAX_STORED_RATE_AGE_DAYS = 7;
 
 /**
- * Cotação USD/BRL do dia para uso server-side (bot/digest): lê a PTAX mais
+ * Cotação do dia (`USD-BRL` ou `EUR-BRL`) para uso server-side (bot/digest): lê a PTAX mais
  * recente de `exchange_rates` (gravada pela edge function exchange-rate-sync)
  * e cai no fallback fixo se a tabela estiver vazia ou a linha for velha
  * demais. Sem acesso a localStorage/AwesomeAPI aqui — só o degrau
  * server-confiável do cascade que exchangeRateService.ts usa no navegador.
  */
-export async function resolveExchangeRate(supabase: SupabaseClient, todayIso: string): Promise<number> {
+export async function resolveExchangeRate(
+  supabase: SupabaseClient,
+  todayIso: string,
+  pair: 'USD-BRL' | 'EUR-BRL' = 'USD-BRL',
+): Promise<number> {
+  const fallback = pair === 'EUR-BRL' ? DEFAULT_EUR_EXCHANGE_RATE : DEFAULT_EXCHANGE_RATE;
   const { data } = await supabase
     .from('exchange_rates')
     .select('rate, date')
-    .eq('pair', 'USD-BRL')
+    .eq('pair', pair)
     .order('date', { ascending: false })
     .limit(1);
   const row = (data?.[0] ?? null) as { rate: number; date: string } | null;
-  if (!row) return DEFAULT_EXCHANGE_RATE;
+  if (!row) return fallback;
 
   const ageDays = Math.round(
     (new Date(`${todayIso}T00:00:00Z`).getTime() - new Date(`${row.date}T00:00:00Z`).getTime()) / 86_400_000,
   );
-  return ageDays <= MAX_STORED_RATE_AGE_DAYS ? Number(row.rate) : DEFAULT_EXCHANGE_RATE;
+  return ageDays <= MAX_STORED_RATE_AGE_DAYS ? Number(row.rate) : fallback;
 }
 
 /** Menor participante com altura cadastrada — referência dos alertas de altura mínima. */

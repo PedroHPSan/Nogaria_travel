@@ -1,5 +1,7 @@
-// Parser puro da resposta da API Olinda (Banco Central) para a PTAX USD/BRL.
+// Parser puro da resposta da API Olinda (Banco Central) para a PTAX USD/BRL e EUR/BRL.
 // Sem I/O: a edge function `exchange-rate-sync` faz o fetch e chama daqui.
+
+export type PtaxCurrency = 'USD' | 'EUR';
 
 /** Linha do OData `CotacaoDolarPeriodo` como o BCB devolve. */
 export interface PtaxRow {
@@ -26,8 +28,15 @@ export function toOlindaDate(isoDate: string): string {
  * `tipoBoletim` — pedir esse campo no `$select` faz o Olinda responder HTTP 400
  * (bug real em produção na primeira sincronização).
  */
-export function buildPtaxUrl(startIso: string, endIso: string): string {
+export function buildPtaxUrl(startIso: string, endIso: string, currency: PtaxCurrency = 'USD'): string {
   const base = 'https://olinda.bcb.gov.br/olinda/servico/PTAX/versao/v1/odata/';
+  if (currency === 'EUR') {
+    const path =
+      `CotacaoMoedaPeriodo(moeda=@moeda,dataInicial=@dataInicial,dataFinalCotacao=@dataFinalCotacao)` +
+      `?@moeda='EUR'&@dataInicial='${toOlindaDate(startIso)}'&@dataFinalCotacao='${toOlindaDate(endIso)}'` +
+      `&$filter=tipoBoletim%20eq%20'Fechamento'&$format=json&$select=cotacaoCompra,cotacaoVenda,dataHoraCotacao,tipoBoletim&$orderby=dataHoraCotacao%20desc`;
+    return base + path;
+  }
   const path =
     `CotacaoDolarPeriodo(dataInicial=@dataInicial,dataFinalCotacao=@dataFinalCotacao)` +
     `?@dataInicial='${toOlindaDate(startIso)}'&@dataFinalCotacao='${toOlindaDate(endIso)}'` +

@@ -23,7 +23,7 @@ import type {
   PurchaseAssumptions,
 } from '../types/database.types';
 import type { PurchaseDecision } from '../types/purchase.types';
-import type { ExchangeRateSource } from '../services/exchangeRateService';
+import type { ExchangeRateInfo, ExchangeRateSource, ForeignCurrency } from '../services/exchangeRateService';
 import type { WriteFailure } from '../data/useWriteFailures';
 
 export interface TripContextType {
@@ -36,9 +36,15 @@ export interface TripContextType {
   setCurrency: (c: Currency) => void;
   exchangeRate: number;
   exchangeRateDate: string;
-  /** De onde veio a taxa exibida: PTAX (tabela), mercado ao vivo, cache, ajuste manual ou default. */
+  /** De onde veio a taxa USD/BRL exibida: PTAX (tabela), mercado ao vivo, cache, ajuste manual ou default. */
   exchangeRateSource: ExchangeRateSource;
   setExchangeRate: (rate: number) => void;
+  eurExchangeRate: number;
+  eurExchangeRateDate: string;
+  eurExchangeRateSource: ExchangeRateSource;
+  setEurExchangeRate: (rate: number) => void;
+  activeForeignCurrency: ForeignCurrency;
+  lookupHistoricalRate: (currency: ForeignCurrency, purchaseDateIso: string) => Promise<ExchangeRateInfo>;
   formatAmount: (amountUSD: number) => string;
   convertAmount: (amountUSD: number) => number;
 

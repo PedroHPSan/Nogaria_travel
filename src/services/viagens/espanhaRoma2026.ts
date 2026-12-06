@@ -99,6 +99,7 @@ export const VIAGEM_ESPANHA_ROMA = {
   destination_main: 'Espanha e Roma',
   start_date: '2026-12-11',
   end_date: '2026-12-31',
+  currency_base: 'EUR',
   status: 'confirmed',
   /** Fuso do bot durante a viagem (Madri e Roma = CET em dezembro). */
   bot_timezone: 'Europe/Madrid',

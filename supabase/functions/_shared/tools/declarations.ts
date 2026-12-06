@@ -227,7 +227,7 @@ export const TOOL_DECLARATIONS: GeminiToolDeclaration[] = [
       properties: {
         description: { type: 'string', description: 'O que foi o gasto (ex: "Jantar no Be Our Guest").' },
         amount: { type: 'number', description: 'Valor do gasto, sempre positivo, na moeda de `currency`.' },
-        currency: { type: 'string', enum: ['USD', 'BRL'], description: 'Moeda do valor informado (opcional, default USD).' },
+        currency: { type: 'string', enum: ['USD', 'EUR', 'BRL'], description: 'Moeda do valor informado (opcional, default USD).' },
         category: {
           type: 'string',
           enum: [...EXPENSE_CATEGORIES],

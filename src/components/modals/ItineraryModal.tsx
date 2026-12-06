@@ -3,7 +3,10 @@ import { AlertTriangle } from 'lucide-react';
 import { BaseModal } from './BaseModal';
 import { useTrip } from '../../context/TripContext';
 import { todayLocalIso } from '../../services/dateUtils';
-import type { ItineraryItem, Participant } from '../../types/database.types';
+import type { Currency, ItineraryItem, Participant } from '../../types/database.types';
+import { CURRENCY_SYMBOL } from '../../services/exchangeRateService';
+
+const ITINERARY_CURRENCY_OPTIONS: readonly Currency[] = ['EUR', 'USD', 'BRL'];
 
 const ITINERARY_STATUS_OPTIONS: readonly ItineraryItem['status'][] = [
   'planned',
@@ -53,6 +56,7 @@ export const ItineraryModal: React.FC<ItineraryModalProps> = ({
   const effectiveParticipants = participants.length > 0 ? participants : contextParticipants;
   const defaultCity = activeTrip?.destination_main || '';
   const defaultDate = activeTrip?.start_date || todayLocalIso();
+  const defaultCurrency: Currency = activeTrip?.currency_base || 'USD';
 
   const [date, setDate] = useState('');
   const [timeStart, setTimeStart] = useState('');
@@ -64,6 +68,7 @@ export const ItineraryModal: React.FC<ItineraryModalProps> = ({
   const [location, setLocation] = useState('');
   const [selectedParticipants, setSelectedParticipants] = useState<string[]>([]);
   const [estimatedCost, setEstimatedCost] = useState<number | ''>(0);
+  const [currency, setCurrency] = useState<Currency>(defaultCurrency);
   const [status, setStatus] = useState<ItineraryItem['status']>('planned');
   const [minHeightCm, setMinHeightCm] = useState<number | ''>('');
   const [minAgeYears, setMinAgeYears] = useState<number | ''>('');
@@ -83,6 +88,7 @@ export const ItineraryModal: React.FC<ItineraryModalProps> = ({
       setLocation(initialData.location || '');
       setSelectedParticipants(initialData.participant_ids || []);
       setEstimatedCost(initialData.estimated_cost ?? 0);
+      setCurrency(initialData.currency || defaultCurrency);
       setStatus(initialData.status || 'planned');
       setMinHeightCm(initialData.min_height_cm ?? '');
       setMinAgeYears(initialData.min_age_years ?? '');
@@ -101,13 +107,14 @@ export const ItineraryModal: React.FC<ItineraryModalProps> = ({
     setLocation('');
     setSelectedParticipants(effectiveParticipants.map(p => p.id));
     setEstimatedCost(0);
+    setCurrency(defaultCurrency);
     setStatus('planned');
     setMinHeightCm('');
     setMinAgeYears('');
     setChildFriendly(true);
     setReminderMinutesBefore('');
     setNotes('');
-  }, [initialData, isOpen, effectiveParticipants, defaultCity, defaultDate]);
+  }, [initialData, isOpen, effectiveParticipants, defaultCity, defaultDate, defaultCurrency]);
 
   const heightWarnings = useMemo(() => {
     const requiredCm = Number(minHeightCm);
@@ -142,7 +149,7 @@ export const ItineraryModal: React.FC<ItineraryModalProps> = ({
       location: location.trim() || undefined,
       participant_ids: selectedParticipants,
       estimated_cost: estimatedCost !== '' ? Number(estimatedCost) : 0,
-      currency: 'USD',
+      currency,
       status,
       min_height_cm: minHeightCm !== '' ? Number(minHeightCm) : undefined,
       min_age_years: minAgeYears !== '' ? Number(minAgeYears) : undefined,
@@ -283,9 +290,9 @@ export const ItineraryModal: React.FC<ItineraryModalProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
           <div>
-            <label className="block text-ink-300 font-semibold mb-1">Custo Estimado (US$)</label>
+            <label className="block text-ink-300 font-semibold mb-1">Custo Est. ({CURRENCY_SYMBOL[currency]})</label>
             <input
               type="number"
               min="0"
@@ -294,6 +301,22 @@ export const ItineraryModal: React.FC<ItineraryModalProps> = ({
               onChange={e => setEstimatedCost(e.target.value === '' ? '' : Number(e.target.value))}
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500 font-semibold text-success-400"
             />
+          </div>
+
+          <div>
+            <label className="block text-ink-300 font-semibold mb-1">Moeda</label>
+            <select
+              value={currency}
+              onChange={e => {
+                const next = ITINERARY_CURRENCY_OPTIONS.find(opt => opt === e.target.value);
+                if (next) setCurrency(next);
+              }}
+              className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500 font-semibold"
+            >
+              <option value="EUR">Euro (€)</option>
+              <option value="BRL">Real (R$)</option>
+              <option value="USD">Dólar (US$)</option>
+            </select>
           </div>
 
           <div>

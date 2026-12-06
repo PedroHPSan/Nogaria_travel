@@ -1,7 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { BaseModal } from './BaseModal';
-import type { Flight, Participant } from '../../types/database.types';
+import type { Currency, Flight, Participant } from '../../types/database.types';
+import { CURRENCY_SYMBOL } from '../../services/exchangeRateService';
 
+const FLIGHT_CURRENCY_OPTIONS: readonly Currency[] = ['EUR', 'USD', 'BRL'];
 const FLIGHT_CLASS_OPTIONS: readonly Flight['class_type'][] = ['economy', 'premium_economy', 'business', 'first'];
 const FLIGHT_STATUS_OPTIONS: readonly Flight['status'][] = ['booked', 'confirmed', 'changed', 'cancelled'];
 
@@ -12,6 +14,7 @@ interface FlightModalProps {
   initialData?: Flight | null;
   participants: Participant[];
   tripId: string;
+  defaultCurrency?: Currency;
 }
 
 export const FlightModal: React.FC<FlightModalProps> = ({
@@ -20,7 +23,8 @@ export const FlightModal: React.FC<FlightModalProps> = ({
   onSave,
   initialData,
   participants,
-  tripId
+  tripId,
+  defaultCurrency = 'USD',
 }) => {
   const [airline, setAirline] = useState('');
   const [flightNumber, setFlightNumber] = useState('');
@@ -36,6 +40,7 @@ export const FlightModal: React.FC<FlightModalProps> = ({
   const [priceCash, setPriceCash] = useState<number | ''>(0);
   const [pricePoints, setPricePoints] = useState<number | ''>(0);
   const [taxesAmount, setTaxesAmount] = useState<number | ''>(0);
+  const [currency, setCurrency] = useState<Currency>(defaultCurrency);
   const [status, setStatus] = useState<'booked' | 'confirmed' | 'changed' | 'cancelled'>('confirmed');
   const [notes, setNotes] = useState('');
 
@@ -55,27 +60,29 @@ export const FlightModal: React.FC<FlightModalProps> = ({
       setPriceCash(initialData.price_cash ?? 0);
       setPricePoints(initialData.price_points ?? 0);
       setTaxesAmount(initialData.taxes_amount ?? 0);
+      setCurrency(initialData.currency || defaultCurrency);
       setStatus(initialData.status || 'confirmed');
       setNotes(initialData.notes || '');
     } else {
-      setAirline('Azul Fidelidade');
+      setAirline('');
       setFlightNumber('');
       setLoyaltyProgram('');
-      setOriginAirport('VCP');
-      setDestAirport('MCO');
-      setDepartureTime('2026-09-01T10:00');
-      setArrivalTime('2026-09-01T18:00');
-      setTerminal('T1');
+      setOriginAirport('GRU');
+      setDestAirport(defaultCurrency === 'EUR' ? 'MAD' : 'MCO');
+      setDepartureTime('2026-12-11T10:00');
+      setArrivalTime('2026-12-11T22:00');
+      setTerminal('T3');
       setBookingCode('');
       setClassType('economy');
       setSelectedPassengers(participants.map(p => p.id));
       setPriceCash(0);
       setPricePoints(0);
       setTaxesAmount(0);
+      setCurrency(defaultCurrency);
       setStatus('confirmed');
       setNotes('');
     }
-  }, [initialData, isOpen, participants]);
+  }, [initialData, isOpen, participants, defaultCurrency]);
 
   const togglePassenger = (id: string) => {
     setSelectedPassengers(prev =>
@@ -103,7 +110,7 @@ export const FlightModal: React.FC<FlightModalProps> = ({
       price_cash: priceCash !== '' ? Number(priceCash) : 0,
       price_points: pricePoints !== '' ? Number(pricePoints) : 0,
       taxes_amount: taxesAmount !== '' ? Number(taxesAmount) : 0,
-      currency: 'USD',
+      currency,
       status: status,
       notes: notes.trim() || undefined
     });
@@ -251,9 +258,9 @@ export const FlightModal: React.FC<FlightModalProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-3 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div>
-            <label className="block text-ink-300 font-semibold mb-1">Valor Cash (US$)</label>
+            <label className="block text-ink-300 font-semibold mb-1">Valor Cash ({CURRENCY_SYMBOL[currency]})</label>
             <input
               type="number"
               min="0"
@@ -262,6 +269,22 @@ export const FlightModal: React.FC<FlightModalProps> = ({
               onChange={e => setPriceCash(e.target.value === '' ? '' : Number(e.target.value))}
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
             />
+          </div>
+
+          <div>
+            <label className="block text-ink-300 font-semibold mb-1">Moeda</label>
+            <select
+              value={currency}
+              onChange={e => {
+                const next = FLIGHT_CURRENCY_OPTIONS.find(opt => opt === e.target.value);
+                if (next) setCurrency(next);
+              }}
+              className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500 font-semibold"
+            >
+              <option value="EUR">Euro (€)</option>
+              <option value="BRL">Real (R$)</option>
+              <option value="USD">Dólar (US$)</option>
+            </select>
           </div>
 
           <div>
@@ -277,7 +300,7 @@ export const FlightModal: React.FC<FlightModalProps> = ({
           </div>
 
           <div>
-            <label className="block text-ink-300 font-semibold mb-1">Taxas (US$)</label>
+            <label className="block text-ink-300 font-semibold mb-1">Taxas ({CURRENCY_SYMBOL[currency]})</label>
             <input
               type="number"
               min="0"

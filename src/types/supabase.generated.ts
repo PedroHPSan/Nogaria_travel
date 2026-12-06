@@ -37,6 +37,7 @@ export type Database = {
       accommodations: {
         Row: {
           address: string
+          amount_brl: number | null
           chain: string | null
           check_in: string
           check_in_time: string | null
@@ -48,6 +49,7 @@ export type Database = {
           currency: string
           distance_to_airport_km: number | null
           file_url: string | null
+          fx_rate_used: number | null
           geocoded_at: string | null
           guest_ids: string[]
           id: string
@@ -60,6 +62,7 @@ export type Database = {
           parking_fee_per_night: number | null
           place_id: string | null
           price_total: number
+          purchase_date: string | null
           replacement_reason: string | null
           resort_fee_per_night: number | null
           room_type: string | null
@@ -68,6 +71,7 @@ export type Database = {
         }
         Insert: {
           address: string
+          amount_brl?: number | null
           chain?: string | null
           check_in: string
           check_in_time?: string | null
@@ -79,6 +83,7 @@ export type Database = {
           currency?: string
           distance_to_airport_km?: number | null
           file_url?: string | null
+          fx_rate_used?: number | null
           geocoded_at?: string | null
           guest_ids?: string[]
           id?: string
@@ -91,6 +96,7 @@ export type Database = {
           parking_fee_per_night?: number | null
           place_id?: string | null
           price_total?: number
+          purchase_date?: string | null
           replacement_reason?: string | null
           resort_fee_per_night?: number | null
           room_type?: string | null
@@ -99,6 +105,7 @@ export type Database = {
         }
         Update: {
           address?: string
+          amount_brl?: number | null
           chain?: string | null
           check_in?: string
           check_in_time?: string | null
@@ -110,6 +117,7 @@ export type Database = {
           currency?: string
           distance_to_airport_km?: number | null
           file_url?: string | null
+          fx_rate_used?: number | null
           geocoded_at?: string | null
           guest_ids?: string[]
           id?: string
@@ -122,6 +130,7 @@ export type Database = {
           parking_fee_per_night?: number | null
           place_id?: string | null
           price_total?: number
+          purchase_date?: string | null
           replacement_reason?: string | null
           resort_fee_per_night?: number | null
           room_type?: string | null

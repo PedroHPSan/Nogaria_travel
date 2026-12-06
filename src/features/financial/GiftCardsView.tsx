@@ -279,6 +279,7 @@ export const GiftCardsView: React.FC = () => {
         initialData={editingGc}
         participants={participants}
         tripId={activeTrip.id}
+        defaultCurrency={activeTrip.currency_base}
       />
 
       <LoyaltyModal

@@ -93,7 +93,7 @@ export interface ItineraryDraftItem {
   location?: string;
   participant_ids: string[];
   estimated_cost?: number;
-  currency?: 'USD' | 'BRL' | null;
+  currency?: 'USD' | 'EUR' | 'BRL' | null;
   status: 'planned' | 'optional';
   min_height_cm?: number;
   min_age_years?: number;
@@ -203,16 +203,16 @@ function normalizeCategory(raw: unknown): ItineraryCategory {
 }
 
 /**
- * Normaliza moeda para o CHECK do banco (`'USD' | 'BRL' | null`).
- * Moedas estrangeiras (ex: EUR, GBP) viram `null` e são preservadas em `notes`.
+ * Normaliza moeda para o CHECK do banco (`'USD' | 'EUR' | 'BRL' | null`).
+ * Outras moedas (ex: GBP) viram `null` e são preservadas em `notes`.
  */
 export function normalizeDraftCurrency(
   rawCurrency: unknown,
   rawNotes?: string,
-): { currency: 'USD' | 'BRL' | null; notes: string | undefined } {
+): { currency: 'USD' | 'EUR' | 'BRL' | null; notes: string | undefined } {
   const cleaned = str(rawCurrency, 12)?.toUpperCase() ?? null;
   if (!cleaned) return { currency: null, notes: rawNotes };
-  if (cleaned === 'USD' || cleaned === 'BRL') return { currency: cleaned, notes: rawNotes };
+  if (cleaned === 'USD' || cleaned === 'EUR' || cleaned === 'BRL') return { currency: cleaned, notes: rawNotes };
 
   const marker = `Moeda original: ${cleaned}`;
   if (!rawNotes) return { currency: null, notes: marker };

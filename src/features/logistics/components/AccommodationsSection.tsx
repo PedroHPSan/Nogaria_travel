@@ -3,9 +3,12 @@ import { Building, Plus, Utensils, ShieldPlus } from 'lucide-react';
 import { EmptyState } from '../../../components/ui/EmptyState';
 import { AccommodationCard } from './AccommodationCard';
 import type { Accommodation } from '../../../types/database.types';
+import type { FxRatesMap } from '../../../services/exchangeRateService';
 
 interface AccommodationsSectionProps {
   accommodations: Accommodation[];
+  rates: FxRatesMap;
+  defaultDestination: string;
   onAdd: () => void;
   onEdit: (accommodation: Accommodation) => void;
   onDelete: (id: string) => void;
@@ -15,6 +18,8 @@ interface AccommodationsSectionProps {
 
 export const AccommodationsSection: React.FC<AccommodationsSectionProps> = ({
   accommodations,
+  rates,
+  defaultDestination,
   onAdd,
   onEdit,
   onDelete,
@@ -24,13 +29,13 @@ export const AccommodationsSection: React.FC<AccommodationsSectionProps> = ({
   <div className="space-y-4">
     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
       <div>
-        <h3 className="text-sm font-bold text-ink-100">Hospedagens & Resorts Registrados</h3>
-        <p className="text-xs text-ink-400">Consulte serviços e refeições econômicas próximas a cada hotel.</p>
+        <h3 className="text-sm font-bold text-ink-100">Hospedagens & Hotéis Registrados</h3>
+        <p className="text-xs text-ink-400">Consulte serviços, refeições próximas e o custo real em R$ por diária.</p>
       </div>
       <div className="flex items-center gap-2 flex-wrap">
         <button
           type="button"
-          onClick={() => onOpenServices({ name: 'Hotéis em Orlando/Kissimmee', city: 'Kissimmee' })}
+          onClick={() => onOpenServices({ name: `Hotéis em ${accommodations[0]?.city || defaultDestination}`, city: accommodations[0]?.city || defaultDestination })}
           className="px-3.5 py-2 rounded-xl bg-info-500/10 hover:bg-info-500/20 border border-info-500/30 text-info-300 font-bold text-xs transition flex items-center gap-1.5 shadow-sm"
         >
           <ShieldPlus className="w-3.5 h-3.5 text-info-400" />
@@ -38,11 +43,11 @@ export const AccommodationsSection: React.FC<AccommodationsSectionProps> = ({
         </button>
         <button
           type="button"
-          onClick={() => onOpenDining('Orlando / Kissimmee')}
+          onClick={() => onOpenDining(accommodations[0]?.city || defaultDestination)}
           className="px-3.5 py-2 rounded-xl bg-warning-500/10 hover:bg-warning-500/20 border border-warning-500/30 text-warning-300 font-bold text-xs transition flex items-center gap-1.5 shadow-sm"
         >
           <Utensils className="w-3.5 h-3.5 text-warning-400" />
-          Alimentação Econômica ($)
+          Alimentação Econômica
         </button>
         <button
           type="button"
@@ -67,6 +72,7 @@ export const AccommodationsSection: React.FC<AccommodationsSectionProps> = ({
         <AccommodationCard
           key={a.id}
           accommodation={a}
+          rates={rates}
           onEdit={onEdit}
           onDelete={onDelete}
           onOpenServices={onOpenServices}

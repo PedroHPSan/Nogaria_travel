@@ -2,8 +2,9 @@ import React, { useState } from 'react';
 import { BaseModal } from './BaseModal';
 import { Sparkles, Globe } from 'lucide-react';
 import type { Trip } from '../../types/database.types';
+import { inferDefaultCurrencyFromDestination } from '../../services/exchangeRateService';
 
-const CURRENCY_OPTIONS: readonly Trip['currency_base'][] = ['USD', 'BRL'];
+const CURRENCY_OPTIONS: readonly Trip['currency_base'][] = ['EUR', 'USD', 'BRL'];
 
 interface TripModalProps {
   isOpen: boolean;
@@ -23,6 +24,14 @@ export const TripModal: React.FC<TripModalProps> = ({
   const [startDate, setStartDate] = useState('2026-09-01');
   const [endDate, setEndDate] = useState('2026-09-20');
   const [currencyBase, setCurrencyBase] = useState<Trip['currency_base']>('USD');
+  const [currencyTouched, setCurrencyTouched] = useState(false);
+
+  const handleDestinationChange = (nextDest: string) => {
+    setDestinationMain(nextDest);
+    if (!currencyTouched) {
+      setCurrencyBase(inferDefaultCurrencyFromDestination(nextDest, title));
+    }
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -71,8 +80,8 @@ export const TripModal: React.FC<TripModalProps> = ({
             type="text"
             required
             value={destinationMain}
-            onChange={e => setDestinationMain(e.target.value)}
-            placeholder="Ex: França, Reino Unido e arredores"
+            onChange={e => handleDestinationChange(e.target.value)}
+            placeholder="Ex: Espanha e Itália / Orlando / Nova York"
             className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
           />
         </div>
@@ -107,12 +116,16 @@ export const TripModal: React.FC<TripModalProps> = ({
             value={currencyBase}
             onChange={e => {
               const next = CURRENCY_OPTIONS.find(opt => opt === e.target.value);
-              if (next) setCurrencyBase(next);
+              if (next) {
+                setCurrencyBase(next);
+                setCurrencyTouched(true);
+              }
             }}
             className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500 font-semibold"
           >
-            <option value="USD">Dólar Americano (USD)</option>
-            <option value="BRL">Real Brasileiro (BRL)</option>
+            <option value="EUR">Euro (€ - EUR)</option>
+            <option value="USD">Dólar Americano (US$ - USD)</option>
+            <option value="BRL">Real Brasileiro (R$ - BRL)</option>
           </select>
         </div>
 

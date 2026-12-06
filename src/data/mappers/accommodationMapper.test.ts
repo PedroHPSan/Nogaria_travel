@@ -60,5 +60,32 @@ describe('accommodationMapper', () => {
     expect(row.id).toBe('acc-1');
     expect(row.chain).toBeNull();
     expect(row.resort_fee_per_night).toBeNull();
+    expect(row.purchase_date).toBeNull();
+    expect(row.fx_rate_used).toBeNull();
+    expect(row.amount_brl).toBeNull();
+  });
+
+  it('preserva campos de Euro e câmbio histórico da compra na ida e volta', () => {
+    const euroRow: AccommodationRow = {
+      ...mockRow,
+      id: 'acc-eur',
+      city: 'Madrid',
+      price_total: '950.00',
+      currency: 'EUR',
+      purchase_date: '2026-08-14',
+      fx_rate_used: '6.142000',
+      amount_brl: '5834.90',
+    };
+    const domain = accommodationFromRow(euroRow);
+    expect(domain.currency).toBe('EUR');
+    expect(domain.purchase_date).toBe('2026-08-14');
+    expect(domain.fx_rate_used).toBe(6.142);
+    expect(domain.amount_brl).toBe(5834.9);
+
+    const serialized = accommodationToInsert(domain);
+    expect(serialized.currency).toBe('EUR');
+    expect(serialized.purchase_date).toBe('2026-08-14');
+    expect(serialized.fx_rate_used).toBe(6.142);
+    expect(serialized.amount_brl).toBe(5834.9);
   });
 });

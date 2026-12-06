@@ -1,4 +1,4 @@
-import type { Trip } from '../../types/database.types';
+import type { Trip, Currency } from '../../types/database.types';
 
 /** Linha da tabela public.trips exatamente como o Postgres devolve. */
 export interface TripRow {
@@ -9,7 +9,7 @@ export interface TripRow {
   start_date: string;
   end_date: string;
   cover_image: string | null;
-  currency_base: 'USD' | 'BRL';
+  currency_base: Currency;
   status: 'planning' | 'confirmed' | 'in_progress' | 'completed' | 'archived';
   created_at: string;
   updated_at: string;

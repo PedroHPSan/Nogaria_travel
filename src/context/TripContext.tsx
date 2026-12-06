@@ -40,8 +40,6 @@ export const TripProvider: React.FC<{ children: React.ReactNode }> = ({ children
     realtime,
   });
 
-  const currencyState = useTripCurrency(STORAGE_KEY);
-
   const [activeTripId, setActiveTripId] = useState<string | null>(() =>
     localStorage.getItem(`${STORAGE_KEY}_activeTripId`),
   );
@@ -55,6 +53,16 @@ export const TripProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [activeTripIdResolvido]);
 
+  const activeTrip = useMemo(
+    () =>
+      trips.find(t => t.id === activeTripIdResolvido) ??
+      trips[0] ??
+      buildEmptyTrip(activeTenantId),
+    [trips, activeTripIdResolvido, activeTenantId],
+  );
+
+  const currencyState = useTripCurrency(STORAGE_KEY, activeTripIdResolvido, activeTrip.currency_base);
+
   const collections = useTripCollections({
     client,
     realtime,
@@ -63,14 +71,6 @@ export const TripProvider: React.FC<{ children: React.ReactNode }> = ({ children
     today: hoje,
     recordFailure,
   });
-
-  const activeTrip = useMemo(
-    () =>
-      trips.find(t => t.id === activeTripIdResolvido) ??
-      trips[0] ??
-      buildEmptyTrip(activeTenantId),
-    [trips, activeTripIdResolvido, activeTenantId],
-  );
 
   const purchaseActions = useTripPurchaseActions({
     storageKey: STORAGE_KEY,

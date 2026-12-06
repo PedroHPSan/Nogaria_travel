@@ -1,6 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { BaseModal } from './BaseModal';
-import type { TransportReservation, Participant } from '../../types/database.types';
+import type { Currency, TransportReservation, Participant } from '../../types/database.types';
+import { CURRENCY_SYMBOL } from '../../services/exchangeRateService';
+
+const TRANSPORT_CURRENCY_OPTIONS: readonly Currency[] = ['EUR', 'USD', 'BRL'];
 
 const TRANSPORT_TYPE_OPTIONS: readonly TransportReservation['type'][] = [
   'rental_car',
@@ -25,6 +28,7 @@ interface TransportModalProps {
   initialData?: TransportReservation | null;
   participants: Participant[];
   tripId: string;
+  defaultCurrency?: Currency;
 }
 
 export const TransportModal: React.FC<TransportModalProps> = ({
@@ -33,7 +37,8 @@ export const TransportModal: React.FC<TransportModalProps> = ({
   onSave,
   initialData,
   participants,
-  tripId
+  tripId,
+  defaultCurrency = 'USD',
 }) => {
   const [type, setType] = useState<TransportReservation['type']>('rental_car');
   const [providerCompany, setProviderCompany] = useState('');
@@ -46,6 +51,7 @@ export const TransportModal: React.FC<TransportModalProps> = ({
   const [dropoffTime, setDropoffTime] = useState('');
   const [confirmationCode, setConfirmationCode] = useState('');
   const [priceTotal, setPriceTotal] = useState<number | ''>(0);
+  const [currency, setCurrency] = useState<Currency>(defaultCurrency);
   const [status, setStatus] = useState<TransportReservation['status']>('reserved');
   const [requiresFollowup, setRequiresFollowup] = useState(true);
   const [notes, setNotes] = useState('');
@@ -63,26 +69,28 @@ export const TransportModal: React.FC<TransportModalProps> = ({
       setDropoffTime(initialData.dropoff_time || '');
       setConfirmationCode(initialData.confirmation_code || '');
       setPriceTotal(initialData.price_total ?? 0);
+      setCurrency(initialData.currency || defaultCurrency);
       setStatus(initialData.status || 'reserved');
       setRequiresFollowup(initialData.requires_followup_transport ?? true);
       setNotes(initialData.notes || '');
     } else {
       setType('rental_car');
-      setProviderCompany('Hertz / Alamo');
-      setCategoryOrModel('SUV Midsize');
-      setPrimaryDriverId(participants.find(p => p.nickname === 'Pedro')?.id || participants[0]?.id || '');
+      setProviderCompany('');
+      setCategoryOrModel('');
+      setPrimaryDriverId(participants[0]?.id || '');
       setAdditionalDriverIds([]);
-      setPickupLocation('MCO Airport (Orlando)');
-      setPickupTime('2026-09-01T18:30');
-      setDropoffLocation('FLL Airport (Fort Lauderdale)');
-      setDropoffTime('2026-09-19T17:30');
+      setPickupLocation('');
+      setPickupTime('2026-12-11T12:00');
+      setDropoffLocation('');
+      setDropoffTime('2026-12-15T12:00');
       setConfirmationCode('');
-      setPriceTotal(800);
+      setPriceTotal(0);
+      setCurrency(defaultCurrency);
       setStatus('reserved');
-      setRequiresFollowup(true);
+      setRequiresFollowup(false);
       setNotes('');
     }
-  }, [initialData, isOpen, participants]);
+  }, [initialData, isOpen, participants, defaultCurrency]);
 
   const toggleAdditionalDriver = (id: string) => {
     setAdditionalDriverIds(prev =>
@@ -107,7 +115,7 @@ export const TransportModal: React.FC<TransportModalProps> = ({
       dropoff_time: dropoffTime,
       confirmation_code: confirmationCode.trim() || undefined,
       price_total: priceTotal !== '' ? Number(priceTotal) : 0,
-      currency: 'USD',
+      currency,
       status,
       requires_followup_transport: requiresFollowup,
       notes: notes.trim() || undefined
@@ -254,9 +262,9 @@ export const TransportModal: React.FC<TransportModalProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-3 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div>
-            <label className="block text-ink-300 font-semibold mb-1">Valor Total (US$)</label>
+            <label className="block text-ink-300 font-semibold mb-1">Valor Total ({CURRENCY_SYMBOL[currency]})</label>
             <input
               type="number"
               min="0"
@@ -265,6 +273,22 @@ export const TransportModal: React.FC<TransportModalProps> = ({
               onChange={e => setPriceTotal(e.target.value === '' ? '' : Number(e.target.value))}
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500 font-semibold text-success-400"
             />
+          </div>
+
+          <div>
+            <label className="block text-ink-300 font-semibold mb-1">Moeda</label>
+            <select
+              value={currency}
+              onChange={e => {
+                const next = TRANSPORT_CURRENCY_OPTIONS.find(opt => opt === e.target.value);
+                if (next) setCurrency(next);
+              }}
+              className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500 font-semibold"
+            >
+              <option value="EUR">Euro (€)</option>
+              <option value="BRL">Real (R$)</option>
+              <option value="USD">Dólar (US$)</option>
+            </select>
           </div>
 
           <div>

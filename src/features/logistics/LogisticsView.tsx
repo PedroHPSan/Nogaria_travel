@@ -29,6 +29,9 @@ export const LogisticsView: React.FC = () => {
     addTransport,
     updateTransport,
     deleteTransport,
+    exchangeRate,
+    eurExchangeRate,
+    lookupHistoricalRate,
   } = useTrip();
 
   const [activeSubTab, setActiveSubTab] = useState<'flights' | 'accommodations' | 'transports'>('flights');
@@ -81,6 +84,8 @@ export const LogisticsView: React.FC = () => {
       {activeSubTab === 'accommodations' && (
         <AccommodationsSection
           accommodations={tripAccs}
+          rates={{ USD: exchangeRate, EUR: eurExchangeRate }}
+          defaultDestination={activeTrip.destination_main || 'Centro'}
           onAdd={() => { setEditingAcc(null); setIsAccModalOpen(true); }}
           onEdit={a => { setEditingAcc(a); setIsAccModalOpen(true); }}
           onDelete={deleteAccommodation}
@@ -105,6 +110,7 @@ export const LogisticsView: React.FC = () => {
         initialData={editingFlight}
         participants={participants}
         tripId={activeTrip.id}
+        defaultCurrency={activeTrip.currency_base}
       />
       <AccommodationModal
         isOpen={isAccModalOpen}
@@ -113,6 +119,12 @@ export const LogisticsView: React.FC = () => {
         initialData={editingAcc}
         participants={participants}
         tripId={activeTrip.id}
+        defaultCurrency={activeTrip.currency_base}
+        defaultCity={activeTrip.destination_main}
+        defaultCheckIn={activeTrip.start_date}
+        defaultCheckOut={activeTrip.end_date}
+        spotRates={{ USD: exchangeRate, EUR: eurExchangeRate }}
+        lookupHistoricalRate={lookupHistoricalRate}
       />
       <TransportModal
         isOpen={isTrModalOpen}
@@ -121,6 +133,7 @@ export const LogisticsView: React.FC = () => {
         initialData={editingTr}
         participants={participants}
         tripId={activeTrip.id}
+        defaultCurrency={activeTrip.currency_base}
       />
       <DiningRadarModal
         isOpen={isDiningRadarOpen}

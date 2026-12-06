@@ -11,7 +11,7 @@ export interface GiftCardRow {
   net_cost?: number | string | null;
   effective_savings?: number | string | null;
   effective_savings_pct?: number | string | null;
-  currency: 'USD' | 'BRL';
+  currency: Currency;
   purchased_by_id: string;
   beneficiary_id: string | null;
   card_code_masked: string;
@@ -30,7 +30,7 @@ export interface GiftCardInsertRow {
   nominal_value: number;
   paid_amount: number;
   cashback_pct: number;
-  currency: 'USD' | 'BRL';
+  currency: Currency;
   purchased_by_id: string;
   beneficiary_id: string | null;
   card_code_masked: string;

@@ -2,10 +2,15 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import {
   fetchLiveExchangeRate,
+  fetchLiveExchangeRateForPair,
+  fetchHistoricalExchangeRate,
   fetchStoredExchangeRate,
   cardEffectiveRate,
   convertCurrency,
   formatCurrencyValue,
+  formatOriginalCurrency,
+  computeAccommodationFinancials,
+  inferDefaultCurrencyFromDestination,
   setCachedRate,
   type ExchangeRateClient,
 } from './exchangeRateService';
@@ -103,5 +108,98 @@ describe('exchangeRateService', () => {
   it('custo real no cartão soma IOF (3,5%) e spread do emissor', () => {
     expect(cardEffectiveRate(5.0)).toBe(5.175);
     expect(cardEffectiveRate(5.0, 0.04)).toBe(5.375);
+  });
+
+  describe('Euro (EUR), cotação histórica e diária de hospedagem', () => {
+    it('formata e converte valores em EUR corretamente', () => {
+      expect(formatCurrencyValue(100, 'EUR', 5.5, 6.25)).toContain('€');
+      expect(convertCurrency(100, 'EUR', 5.5, 6.25)).toBe(88);
+      expect(formatOriginalCurrency(1234.5, 'EUR')).toBe('€ 1.234,50');
+      expect(inferDefaultCurrencyFromDestination('Espanha e Roma')).toBe('EUR');
+      expect(inferDefaultCurrencyFromDestination('Orlando, FL')).toBe('USD');
+    });
+
+    it('busca cotação histórica EUR-BRL no BCB Olinda retrocedendo fim de semana', async () => {
+      // 2026-08-16 é domingo; BCB retorna fechamento de sexta 2026-08-14
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          value: [
+            { cotacaoVenda: 6.142, dataHoraCotacao: '2026-08-14 13:09:00.000', tipoBoletim: 'Fechamento' },
+          ],
+        }),
+      } as Response);
+
+      const res = await fetchHistoricalExchangeRate('EUR', '2026-08-16');
+      expect(res).toMatchObject({ rate: 6.142, base: 'EUR', target: 'BRL', lastUpdated: '2026-08-14', source: 'ptax' });
+      expect(String(vi.mocked(global.fetch).mock.calls[0][0])).toContain("@moeda='EUR'");
+    });
+
+    it('usa Frankfurter como fallback histórico quando BCB falha', async () => {
+      global.fetch = vi
+        .fn()
+        .mockResolvedValueOnce({ ok: false, status: 503 } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ date: '2026-08-14', rates: { BRL: 6.195 } }),
+        } as Response);
+
+      const res = await fetchHistoricalExchangeRate('EUR', '2026-08-15');
+      expect(res).toMatchObject({ rate: 6.195, base: 'EUR', source: 'market', lastUpdated: '2026-08-14' });
+    });
+
+    it('busca par EUR-BRL ao vivo independente do cache USD-BRL', async () => {
+      setCachedRate(5.5, today(), 'ptax', 'USD-BRL');
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ EURBRL: { bid: '6.22' } }),
+      } as Response);
+
+      const eur = await fetchLiveExchangeRateForPair('EUR-BRL');
+      expect(eur).toMatchObject({ rate: 6.22, base: 'EUR', source: 'market' });
+    });
+
+    it('calcula custo real em R$ e valor da diária para hospedagem em BRL, EUR travado e EUR flutuante', () => {
+      const rates = { USD: 5.5, EUR: 6.4 };
+
+      const brlAcc = computeAccommodationFinancials(
+        { price_total: 4000, currency: 'BRL', check_in: '2026-12-11', check_out: '2026-12-15' },
+        rates,
+      );
+      expect(brlAcc).toMatchObject({ nights: 4, realBrlTotal: 4000, dailyBrl: 1000, isHistoricalLocked: true });
+
+      const lockedEurAcc = computeAccommodationFinancials(
+        {
+          price_total: 1000,
+          currency: 'EUR',
+          purchase_date: '2026-08-14',
+          fx_rate_used: 6.05,
+          amount_brl: 6050,
+          check_in: '2026-12-11',
+          check_out: '2026-12-16',
+        },
+        rates,
+      );
+      expect(lockedEurAcc).toMatchObject({
+        nights: 5,
+        dailyOriginal: 200,
+        realBrlTotal: 6050,
+        dailyBrl: 1210,
+        effectiveRateToBrl: 6.05,
+        isHistoricalLocked: true,
+      });
+
+      const floatingEurAcc = computeAccommodationFinancials(
+        { price_total: 1000, currency: 'EUR', check_in: '2026-12-11', check_out: '2026-12-15' },
+        rates,
+      );
+      expect(floatingEurAcc).toMatchObject({
+        nights: 4,
+        realBrlTotal: 6400,
+        dailyBrl: 1600,
+        effectiveRateToBrl: 6.4,
+        isHistoricalLocked: false,
+      });
+    });
   });
 });

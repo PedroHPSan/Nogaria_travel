@@ -1,5 +1,9 @@
 import type { DreGlobalResult } from '../../../services/dreEngine';
-import type { ExchangeRateSource } from '../../../services/exchangeRateService';
+import {
+  CURRENCY_SYMBOL,
+  DEFAULT_EUR_EXCHANGE_RATE,
+  type ExchangeRateSource,
+} from '../../../services/exchangeRateService';
 import type { Currency, Expense } from '../../../types/database.types';
 import { todayLocalIso } from '../../../services/dateUtils';
 
@@ -31,9 +35,32 @@ export const CATEGORY_COLORS: Record<string, string> = {
   other: '#64748b',
 };
 
-export function formatDreValue(valUsd: number, valBrl: number, currency: Currency): string {
+export function pickDisplayValue(
+  valUsd: number,
+  valBrl: number,
+  currency: Currency,
+  eurExchangeRate = DEFAULT_EUR_EXCHANGE_RATE,
+): number {
+  if (currency === 'BRL') return valBrl;
+  if (currency === 'EUR') {
+    const safeEur = eurExchangeRate > 0 ? eurExchangeRate : DEFAULT_EUR_EXCHANGE_RATE;
+    return valBrl / safeEur;
+  }
+  return valUsd;
+}
+
+export function formatDreValue(
+  valUsd: number,
+  valBrl: number,
+  currency: Currency,
+  eurExchangeRate = DEFAULT_EUR_EXCHANGE_RATE,
+): string {
   if (currency === 'BRL') {
     return `R$ ${valBrl.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  }
+  if (currency === 'EUR') {
+    const eurVal = pickDisplayValue(valUsd, valBrl, 'EUR', eurExchangeRate);
+    return `€ ${eurVal.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   }
   return `US$ ${valUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
@@ -43,50 +70,56 @@ export function buildDreWhatsappSummary(
   tripTitle: string,
   currency: Currency,
   exchangeRate: number,
+  eurExchangeRate = DEFAULT_EUR_EXCHANGE_RATE,
 ): string {
-  const symbol = currency === 'BRL' ? 'R$' : 'US$';
-  const totalP = currency === 'BRL' ? dreResult.total_planned_brl : dreResult.total_planned_usd;
-  const totalA = currency === 'BRL' ? dreResult.total_actual_brl : dreResult.total_actual_usd;
-  const totalProv = currency === 'BRL' ? dreResult.total_to_provision_brl : dreResult.total_to_provision_usd;
+  const symbol = CURRENCY_SYMBOL[currency];
+  const activeRate = currency === 'EUR' ? eurExchangeRate : exchangeRate;
+  const totalP = pickDisplayValue(dreResult.total_planned_usd, dreResult.total_planned_brl, currency, eurExchangeRate);
+  const totalA = pickDisplayValue(dreResult.total_actual_usd, dreResult.total_actual_brl, currency, eurExchangeRate);
+  const totalProv = pickDisplayValue(dreResult.total_to_provision_usd, dreResult.total_to_provision_brl, currency, eurExchangeRate);
 
   let text = `📊 *DRE & CONTROLE FINANCEIRO - ${tripTitle.toUpperCase()}*\n`;
-  text += `💵 *Moeda:* ${currency} (Câmbio R$ ${exchangeRate.toFixed(2)})\n\n`;
-  text += `🎯 *Total Planejado:* ${symbol} ${totalP.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}\n`;
-  text += `💳 *Total Realizado (Já Pago):* ${symbol} ${totalA.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} (${dreResult.global_execution_rate_pct}%)\n`;
-  text += `⏳ *A Provisionar / Saldo Pendente:* ${symbol} ${totalProv.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}\n\n`;
+  text += `💵 *Moeda:* ${currency} (Câmbio R$ ${activeRate.toFixed(2)})\n\n`;
+  text += `🎯 *Total Planejado:* ${symbol} ${totalP.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}\n`;
+  text += `💳 *Total Realizado (Já Pago):* ${symbol} ${totalA.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (${dreResult.global_execution_rate_pct}%)\n`;
+  text += `⏳ *A Provisionar / Saldo Pendente:* ${symbol} ${totalProv.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}\n\n`;
   text += `📌 *RESUMO POR CATEGORIA:*\n`;
 
   dreResult.categories.forEach(c => {
-    const p = currency === 'BRL' ? c.planned_brl : c.planned_usd;
-    const a = currency === 'BRL' ? c.actual_brl : c.actual_usd;
-    const prov = currency === 'BRL' ? c.to_provision_brl : c.to_provision_usd;
-    text += `• *${c.label}:* Pago ${symbol} ${a.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} / Planejado ${symbol} ${p.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} (Falta ${symbol} ${prov.toLocaleString('pt-BR', { minimumFractionDigits: 2 })})\n`;
+    const p = pickDisplayValue(c.planned_usd, c.planned_brl, currency, eurExchangeRate);
+    const a = pickDisplayValue(c.actual_usd, c.actual_brl, currency, eurExchangeRate);
+    const prov = pickDisplayValue(c.to_provision_usd, c.to_provision_brl, currency, eurExchangeRate);
+    text += `• *${c.label}:* Pago ${symbol} ${a.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / Planejado ${symbol} ${p.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (Falta ${symbol} ${prov.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})\n`;
   });
 
   if (dreResult.settlements.length > 0) {
     text += `\n🤝 *ACERTO DE CONTAS ENTRE PARTICIPANTES:*\n`;
     dreResult.settlements.forEach(s => {
-      const val = currency === 'BRL' ? s.amount_brl : s.amount_usd;
-      text += `👉 ${s.from_name} deve transferir ${symbol} ${val.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} para ${s.to_name}\n`;
+      const val = pickDisplayValue(s.amount_usd, s.amount_brl, currency, eurExchangeRate);
+      text += `👉 ${s.from_name} deve transferir ${symbol} ${val.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} para ${s.to_name}\n`;
     });
   }
 
   return text;
 }
 
-export function buildDreChartData(dreResult: DreGlobalResult, currency: Currency) {
+export function buildDreChartData(
+  dreResult: DreGlobalResult,
+  currency: Currency,
+  eurExchangeRate = DEFAULT_EUR_EXCHANGE_RATE,
+) {
   const chartCategoryData = dreResult.categories.map(c => ({
     name: c.label.split(' ')[0],
-    Planejado: currency === 'BRL' ? c.planned_brl : c.planned_usd,
-    Realizado: currency === 'BRL' ? c.actual_brl : c.actual_usd,
-    A_Provisionar: currency === 'BRL' ? c.to_provision_brl : c.to_provision_usd,
+    Planejado: Number(pickDisplayValue(c.planned_usd, c.planned_brl, currency, eurExchangeRate).toFixed(2)),
+    Realizado: Number(pickDisplayValue(c.actual_usd, c.actual_brl, currency, eurExchangeRate).toFixed(2)),
+    A_Provisionar: Number(pickDisplayValue(c.to_provision_usd, c.to_provision_brl, currency, eurExchangeRate).toFixed(2)),
   }));
 
   const pieData = dreResult.categories
-    .filter(c => (currency === 'BRL' ? c.actual_brl : c.actual_usd) > 0)
+    .filter(c => pickDisplayValue(c.actual_usd, c.actual_brl, currency, eurExchangeRate) > 0)
     .map(c => ({
       name: c.label,
-      value: currency === 'BRL' ? c.actual_brl : c.actual_usd,
+      value: Number(pickDisplayValue(c.actual_usd, c.actual_brl, currency, eurExchangeRate).toFixed(2)),
       color: CATEGORY_COLORS[c.category] || '#64748b',
     }));
 

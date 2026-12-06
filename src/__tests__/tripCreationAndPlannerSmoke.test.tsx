@@ -74,10 +74,10 @@ describe('Smoke E2E UI — Criação de Viagem + Planejador de Itinerário IA', 
   it('cria a primeira viagem pelo TripWizard em 3 passos com participante adulto', async () => {
     const { container } = render(<TripWizard />);
 
-    fireEvent.change(screen.getByPlaceholderText('Nome da viagem (ex: Miami e Orlando 2026)'), {
+    fireEvent.change(screen.getByPlaceholderText(/Nome da viagem/i), {
       target: { value: 'Viagem Smoke Test 2027' },
     });
-    fireEvent.change(screen.getByPlaceholderText('Destino principal (ex: Orlando, EUA)'), {
+    fireEvent.change(screen.getByPlaceholderText(/Destino principal/i), {
       target: { value: 'Lisboa, Portugal' },
     });
     const dateInputsStep1 = container.querySelectorAll('input[type="date"]');
@@ -105,7 +105,7 @@ describe('Smoke E2E UI — Criação de Viagem + Planejador de Itinerário IA', 
         destination_main: 'Lisboa, Portugal',
         start_date: '2027-05-10',
         end_date: '2027-05-15',
-        currency_base: 'USD',
+        currency_base: 'EUR',
         status: 'planning',
       });
       expect(mockAddParticipant).toHaveBeenCalledTimes(1);
@@ -126,7 +126,7 @@ describe('Smoke E2E UI — Criação de Viagem + Planejador de Itinerário IA', 
     fireEvent.change(screen.getByPlaceholderText(/Paris & Londres 2027/i), {
       target: { value: 'Viagem Teste IA 2027' },
     });
-    fireEvent.change(screen.getByPlaceholderText(/França, Reino Unido/i), {
+    fireEvent.change(screen.getByPlaceholderText(/Espanha e Itália/i), {
       target: { value: 'Tóquio, Japão' },
     });
     const modalDates = document.querySelectorAll('input[type="date"]');

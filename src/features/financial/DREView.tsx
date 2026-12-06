@@ -19,6 +19,8 @@ export const DREView: React.FC = () => {
     activeTrip, participants, expenses, addExpense, updateExpense, deleteExpense,
     flights, accommodations, transports, purchases, itinerary, giftCards,
     currency, exchangeRate, exchangeRateDate, exchangeRateSource,
+    eurExchangeRate, eurExchangeRateDate, eurExchangeRateSource,
+    activeForeignCurrency, lookupHistoricalRate,
   } = useTrip();
 
   const dreGoalsKey = `DRE_GOALS_${activeTrip.id}`;
@@ -45,15 +47,17 @@ export const DREView: React.FC = () => {
   const dreResult = useMemo(
     () => computeDre({
       expenses, participants, flights, accommodations, transports,
-      purchases, itinerary, giftCards, exchangeRate, currency, customGoals,
+      purchases, itinerary, giftCards, exchangeRate, eurExchangeRate, currency, customGoals,
     }),
-    [expenses, participants, flights, accommodations, transports, purchases, itinerary, giftCards, exchangeRate, currency, customGoals],
+    [expenses, participants, flights, accommodations, transports, purchases, itinerary, giftCards, exchangeRate, eurExchangeRate, currency, customGoals],
   );
 
-  const formatVal = (valUsd: number, valBrl: number) => formatDreValue(valUsd, valBrl, currency);
+  const formatVal = (valUsd: number, valBrl: number) => formatDreValue(valUsd, valBrl, currency, eurExchangeRate);
   const handleOpenAddExpense = (cat?: Expense['category']) => {
+    const initialCurrency = currency === 'BRL' ? activeTrip.currency_base : currency;
+    const initialRate = initialCurrency === 'EUR' ? eurExchangeRate : exchangeRate;
     setEditingExpense(
-      cat ? buildExpenseDraft(activeTrip.id, cat, currency, exchangeRate, participants[0]?.id || '', participants.map(p => p.id)) : null,
+      cat ? buildExpenseDraft(activeTrip.id, cat, initialCurrency, initialRate, participants[0]?.id || '', participants.map(p => p.id)) : null,
     );
     setIsExpenseModalOpen(true);
   };
@@ -66,23 +70,32 @@ export const DREView: React.FC = () => {
   };
 
   const handleCopySummary = () => {
-    navigator.clipboard.writeText(buildDreWhatsappSummary(dreResult, activeTrip.title, currency, exchangeRate));
+    navigator.clipboard.writeText(buildDreWhatsappSummary(dreResult, activeTrip.title, currency, exchangeRate, eurExchangeRate));
     setCopySuccess(true);
     setTimeout(() => setCopySuccess(false), 2500);
   };
 
-  const { chartCategoryData, pieData } = buildDreChartData(dreResult, currency);
+  const { chartCategoryData, pieData } = buildDreChartData(dreResult, currency, eurExchangeRate);
 
   return (
     <div className="space-y-6 pb-24">
       <DreHeader
         exchangeInfo={{ rate: exchangeRate, date: exchangeRateDate, source: exchangeRateSource }}
+        eurExchangeInfo={{ rate: eurExchangeRate, date: eurExchangeRateDate, source: eurExchangeRateSource }}
+        activeForeignCurrency={activeForeignCurrency}
         copySuccess={copySuccess}
         onOpenBudget={() => setIsBudgetModalOpen(true)}
         onCopySummary={handleCopySummary}
         onAddExpense={() => handleOpenAddExpense()}
       />
-      <DreKpiGrid dreResult={dreResult} expensesCount={expenses.length} currency={currency} formatVal={formatVal} />
+      <DreKpiGrid
+        dreResult={dreResult}
+        expensesCount={expenses.length}
+        currency={currency}
+        activeForeignCurrency={activeForeignCurrency}
+        eurExchangeRate={eurExchangeRate}
+        formatVal={formatVal}
+      />
       <DreExecutionBar dreResult={dreResult} currency={currency} formatVal={formatVal} />
       <DreTabNav activeTab={activeTab} participantsCount={participants.length} onChangeTab={setActiveTab} />
 
@@ -104,6 +117,9 @@ export const DREView: React.FC = () => {
       <ExpenseModal
         isOpen={isExpenseModalOpen}
         defaultExchangeRate={exchangeRate}
+        eurExchangeRate={eurExchangeRate}
+        defaultCurrency={activeTrip.currency_base}
+        lookupHistoricalRate={lookupHistoricalRate}
         onClose={() => setIsExpenseModalOpen(false)}
         onSave={data => (editingExpense?.id ? updateExpense(editingExpense.id, data) : addExpense(data))}
         initialData={editingExpense}
@@ -117,6 +133,8 @@ export const DREView: React.FC = () => {
         onSaveGoals={handleSaveGoals}
         currency={currency}
         exchangeRate={exchangeRate}
+        eurExchangeRate={eurExchangeRate}
+        activeForeignCurrency={activeForeignCurrency}
       />
     </div>
   );

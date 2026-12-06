@@ -5,7 +5,7 @@ export interface ExpenseRow {
   trip_id: string;
   description: string;
   amount: number | string;
-  currency: 'USD' | 'BRL';
+  currency: Currency;
   amount_usd: number | string;
   amount_brl: number | string;
   exchange_rate: number | string;

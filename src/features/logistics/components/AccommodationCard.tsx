@@ -1,17 +1,29 @@
 import React from 'react';
-import { Building, Edit2, Trash2, Utensils, ShieldPlus } from 'lucide-react';
+import { Building, Edit2, Trash2, Utensils, ShieldPlus, Lock, TrendingUp } from 'lucide-react';
 import type { Accommodation } from '../../../types/database.types';
+import {
+  computeAccommodationFinancials,
+  formatOriginalCurrency,
+  type FxRatesMap,
+} from '../../../services/exchangeRateService';
 
 interface AccommodationCardProps {
   accommodation: Accommodation;
+  rates: FxRatesMap;
   onEdit: (accommodation: Accommodation) => void;
   onDelete: (id: string) => void;
   onOpenServices: (hotel: { name: string; city: string }) => void;
   onOpenDining: (destination: string) => void;
 }
 
+function formatBrDateShort(isoDate: string): string {
+  const [, m, d] = isoDate.slice(0, 10).split('-');
+  return m && d ? `${d}/${m}` : isoDate;
+}
+
 export const AccommodationCard: React.FC<AccommodationCardProps> = ({
   accommodation: a,
+  rates,
   onEdit,
   onDelete,
   onOpenServices,
@@ -23,6 +35,8 @@ export const AccommodationCard: React.FC<AccommodationCardProps> = ({
       : a.status === 'replaced'
         ? 'bg-warning-500/10 text-warning-400 border border-warning-500/30'
         : 'bg-ink-800 text-ink-400';
+
+  const financials = computeAccommodationFinancials(a, rates);
 
   return (
     <div
@@ -37,7 +51,7 @@ export const AccommodationCard: React.FC<AccommodationCardProps> = ({
           </div>
           <div>
             <h4 className="font-bold text-base text-ink-100">{a.name}</h4>
-            <p className="text-xs text-ink-400">{a.city} • {a.chain || 'Resort'}</p>
+            <p className="text-xs text-ink-400">{a.city} • {a.chain || 'Hotel'}</p>
           </div>
         </div>
 
@@ -67,11 +81,11 @@ export const AccommodationCard: React.FC<AccommodationCardProps> = ({
       <div className="grid grid-cols-2 gap-2 text-xs">
         <div className="p-2.5 rounded-lg bg-ink-900/60 border border-ink-800/80">
           <div className="text-ink-400 text-[10px]">Check-in</div>
-          <div className="font-bold text-ink-100">{new Date(a.check_in).toLocaleDateString()}</div>
+          <div className="font-bold text-ink-100">{new Date(a.check_in).toLocaleDateString('pt-BR')}</div>
         </div>
         <div className="p-2.5 rounded-lg bg-ink-900/60 border border-ink-800/80">
           <div className="text-ink-400 text-[10px]">Check-out</div>
-          <div className="font-bold text-ink-100">{new Date(a.check_out).toLocaleDateString()}</div>
+          <div className="font-bold text-ink-100">{new Date(a.check_out).toLocaleDateString('pt-BR')}</div>
         </div>
       </div>
 
@@ -82,8 +96,40 @@ export const AccommodationCard: React.FC<AccommodationCardProps> = ({
         </div>
       )}
 
+      <div className="p-3 rounded-xl bg-ink-900/60 border border-ink-800/80 flex items-center justify-between gap-2 text-xs">
+        <div className="space-y-0.5">
+          <div className="text-ink-400">
+            Total ({a.currency}): <strong className="text-ink-100 font-mono">{formatOriginalCurrency(financials.originalTotal, a.currency)}</strong>
+          </div>
+          <div className="flex items-center gap-1 text-[11px] text-ink-400">
+            {financials.isHistoricalLocked ? (
+              <Lock className="w-3 h-3 text-success-400" />
+            ) : (
+              <TrendingUp className="w-3 h-3 text-warning-400" />
+            )}
+            <span>
+              {a.currency === 'BRL'
+                ? 'Pago em Real (valor fechado)'
+                : financials.isHistoricalLocked && a.purchase_date
+                  ? `Compra ${formatBrDateShort(a.purchase_date)} • R$ ${financials.effectiveRateToBrl.toFixed(2)}`
+                  : `Cotação hoje • R$ ${financials.effectiveRateToBrl.toFixed(2)}`}
+            </span>
+          </div>
+        </div>
+        <div className="text-right">
+          <div className="text-success-400 font-bold font-mono">{formatOriginalCurrency(financials.realBrlTotal, 'BRL')}</div>
+          {financials.nights > 0 && (
+            <div className="text-[11px] text-info-300 font-mono">
+              {formatOriginalCurrency(financials.dailyBrl, 'BRL')}/noite ({financials.nights}d)
+            </div>
+          )}
+        </div>
+      </div>
+
       <div className="flex items-center justify-between text-xs pt-2 border-t border-ink-800 flex-wrap gap-2">
-        <span className="text-ink-400">Total USD: <strong className="text-success-400">US$ {a.price_total}</strong></span>
+        <span className="text-ink-400 text-[11px]">
+          {a.is_breakfast_included ? 'Café da manhã incluso' : 'Sem café incluso'}
+        </span>
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -95,7 +141,7 @@ export const AccommodationCard: React.FC<AccommodationCardProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => onOpenDining(a.city.includes('Miami') ? 'Miami Beach, FL' : 'Orlando / Kissimmee')}
+            onClick={() => onOpenDining(a.city || 'Centro')}
             className="text-[11px] text-warning-400 hover:text-warning-300 font-bold flex items-center gap-1 transition"
           >
             <Utensils className="w-3 h-3" />

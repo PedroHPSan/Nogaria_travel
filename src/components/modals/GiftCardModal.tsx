@@ -1,9 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { BaseModal } from './BaseModal';
-import type { GiftCard, Participant } from '../../types/database.types';
+import type { Currency, GiftCard, Participant } from '../../types/database.types';
+import { CURRENCY_SYMBOL } from '../../services/exchangeRateService';
 import { calculateGiftCardNetCost } from '../../services/giftCardCalculator';
 import { todayLocalIso } from '../../services/dateUtils';
 
+const GIFT_CARD_CURRENCY_OPTIONS: readonly Currency[] = ['EUR', 'USD', 'BRL'];
 const GIFT_CARD_STATUS_OPTIONS: readonly GiftCard['status'][] = ['active', 'used', 'expired'];
 
 interface GiftCardModalProps {
@@ -15,6 +17,7 @@ interface GiftCardModalProps {
   initialData?: GiftCard | null;
   participants: Participant[];
   tripId: string;
+  defaultCurrency?: Currency;
 }
 
 export const GiftCardModal: React.FC<GiftCardModalProps> = ({
@@ -23,7 +26,8 @@ export const GiftCardModal: React.FC<GiftCardModalProps> = ({
   onSave,
   initialData,
   participants,
-  tripId
+  tripId,
+  defaultCurrency = 'USD',
 }) => {
   const [storeBrand, setStoreBrand] = useState('');
   const [nominalValue, setNominalValue] = useState<number | ''>(50);
@@ -34,6 +38,7 @@ export const GiftCardModal: React.FC<GiftCardModalProps> = ({
   const [cardCodeMasked, setCardCodeMasked] = useState('');
   const [currentBalance, setCurrentBalance] = useState<number | ''>(50);
   const [expiryDate, setExpiryDate] = useState('');
+  const [currency, setCurrency] = useState<Currency>(defaultCurrency);
   const [status, setStatus] = useState<GiftCard['status']>('active');
   const [notes, setNotes] = useState('');
 
@@ -48,6 +53,7 @@ export const GiftCardModal: React.FC<GiftCardModalProps> = ({
       setCardCodeMasked(initialData.card_code_masked || '');
       setCurrentBalance(initialData.current_balance ?? 50);
       setExpiryDate(initialData.expiry_date || '');
+      setCurrency(initialData.currency || defaultCurrency);
       setStatus(initialData.status || 'active');
       setNotes(initialData.notes || '');
     } else {
@@ -60,10 +66,11 @@ export const GiftCardModal: React.FC<GiftCardModalProps> = ({
       setCardCodeMasked('•••• •••• •••• 1234');
       setCurrentBalance(100);
       setExpiryDate('');
+      setCurrency(defaultCurrency);
       setStatus('active');
       setNotes('');
     }
-  }, [initialData, isOpen, participants]);
+  }, [initialData, isOpen, participants, defaultCurrency]);
 
   // Live Math Calculation Preview
   const mathPreview = calculateGiftCardNetCost(
@@ -82,7 +89,7 @@ export const GiftCardModal: React.FC<GiftCardModalProps> = ({
       nominal_value: Number(nominalValue) || 0,
       paid_amount: Number(paidAmount) || 0,
       cashback_pct: Number(cashbackPct) || 0,
-      currency: 'USD',
+      currency,
       purchased_by_id: purchasedById,
       beneficiary_id: beneficiaryId || undefined,
       card_code_masked: cardCodeMasked.trim() || '•••• •••• •••• ????',
@@ -128,9 +135,9 @@ export const GiftCardModal: React.FC<GiftCardModalProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-3 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div>
-            <label className="block text-ink-300 font-semibold mb-1">Valor Nominal (US$) *</label>
+            <label className="block text-ink-300 font-semibold mb-1">Valor Nominal ({CURRENCY_SYMBOL[currency]}) *</label>
             <input
               type="number"
               required
@@ -147,7 +154,7 @@ export const GiftCardModal: React.FC<GiftCardModalProps> = ({
           </div>
 
           <div>
-            <label className="block text-ink-300 font-semibold mb-1">Valor Efetivamente Pago (US$) *</label>
+            <label className="block text-ink-300 font-semibold mb-1">Valor Pago ({CURRENCY_SYMBOL[currency]}) *</label>
             <input
               type="number"
               required
@@ -160,7 +167,23 @@ export const GiftCardModal: React.FC<GiftCardModalProps> = ({
           </div>
 
           <div>
-            <label className="block text-ink-300 font-semibold mb-1">Cashback (% s/ valor pago)</label>
+            <label className="block text-ink-300 font-semibold mb-1">Moeda</label>
+            <select
+              value={currency}
+              onChange={e => {
+                const next = GIFT_CARD_CURRENCY_OPTIONS.find(opt => opt === e.target.value);
+                if (next) setCurrency(next);
+              }}
+              className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500 font-semibold"
+            >
+              <option value="EUR">Euro (€)</option>
+              <option value="BRL">Real (R$)</option>
+              <option value="USD">Dólar (US$)</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-ink-300 font-semibold mb-1">Cashback (%)</label>
             <input
               type="number"
               min="0"
@@ -176,15 +199,15 @@ export const GiftCardModal: React.FC<GiftCardModalProps> = ({
         <div className="p-3.5 rounded-xl bg-ink-950/80 border border-success-500/30 grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
           <div>
             <div className="text-[10px] text-ink-400 uppercase font-semibold">Cashback Estimado</div>
-            <div className="text-sm font-bold text-accent-400">US$ {mathPreview.cashbackValue.toFixed(2)}</div>
+            <div className="text-sm font-bold text-accent-400">{CURRENCY_SYMBOL[currency]} {mathPreview.cashbackValue.toFixed(2)}</div>
           </div>
           <div>
             <div className="text-[10px] text-ink-400 uppercase font-semibold">Custo Real Líquido</div>
-            <div className="text-sm font-bold text-info-400">US$ {mathPreview.netCost.toFixed(2)}</div>
+            <div className="text-sm font-bold text-info-400">{CURRENCY_SYMBOL[currency]} {mathPreview.netCost.toFixed(2)}</div>
           </div>
           <div>
             <div className="text-[10px] text-ink-400 uppercase font-semibold">Economia Efetiva</div>
-            <div className="text-sm font-bold text-success-400">US$ {mathPreview.effectiveSavingsUSD.toFixed(2)}</div>
+            <div className="text-sm font-bold text-success-400">{CURRENCY_SYMBOL[currency]} {mathPreview.effectiveSavingsUSD.toFixed(2)}</div>
           </div>
           <div>
             <div className="text-[10px] text-ink-400 uppercase font-semibold">% Economia Real</div>
@@ -229,7 +252,7 @@ export const GiftCardModal: React.FC<GiftCardModalProps> = ({
 
         <div className="grid grid-cols-3 gap-3">
           <div>
-            <label className="block text-ink-300 font-semibold mb-1">Saldo Atual (US$)</label>
+            <label className="block text-ink-300 font-semibold mb-1">Saldo Atual ({CURRENCY_SYMBOL[currency]})</label>
             <input
               type="number"
               min="0"

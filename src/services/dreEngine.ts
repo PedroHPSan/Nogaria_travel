@@ -1,4 +1,8 @@
-import { DEFAULT_EXCHANGE_RATE } from './exchangeRateService';
+import {
+  DEFAULT_EUR_EXCHANGE_RATE,
+  DEFAULT_EXCHANGE_RATE,
+  computeAccommodationFinancials,
+} from './exchangeRateService';
 // Mesmo motor que o bot usa em get_balances — ver o cabeçalho de balances.ts.
 import { computeBalances } from '../../supabase/functions/_shared/balances';
 import type {
@@ -189,8 +193,9 @@ export interface DreEngineParams {
   itinerary?: ItineraryItem[];
   giftCards?: GiftCard[];
   exchangeRate: number;
+  eurExchangeRate?: number;
   currency: Currency;
-  customGoals?: Partial<Record<Expense['category'], number>>; // valor em USD ou BRL
+  customGoals?: Partial<Record<Expense['category'], number>>; // valor em USD equivalente
 }
 
 export function computeDre(params: DreEngineParams): DreGlobalResult {
@@ -204,13 +209,15 @@ export function computeDre(params: DreEngineParams): DreGlobalResult {
     itinerary = [],
     giftCards = [],
     exchangeRate,
+    eurExchangeRate,
     currency,
     customGoals = {}
   } = params;
 
   const rate = exchangeRate > 0 ? exchangeRate : DEFAULT_EXCHANGE_RATE;
-  const toUsd = (val: number, curr: Currency) => (curr === 'USD' ? val : val / rate);
-  const toBrl = (val: number, curr: Currency) => (curr === 'BRL' ? val : val * rate);
+  const eurRate = eurExchangeRate && eurExchangeRate > 0 ? eurExchangeRate : DEFAULT_EUR_EXCHANGE_RATE;
+  const toBrl = (val: number, curr: Currency) => (curr === 'BRL' ? val : curr === 'EUR' ? val * eurRate : val * rate);
+  const toUsd = (val: number, curr: Currency) => (curr === 'USD' ? val : toBrl(val, curr) / rate);
 
   // 1. Sintetizar itens de todas as fontes em DreLineItem
   const unifiedItems: DreLineItem[] = [];
@@ -243,10 +250,11 @@ export function computeDre(params: DreEngineParams): DreGlobalResult {
     }
   });
 
-  // 1.2 Hospedagens
+  // 1.2 Hospedagens (respeita trava em BRL na data da compra quando preenchida)
   accommodations.forEach(a => {
     if (a.price_total) {
       const isPaid = a.status === 'confirmed';
+      const financials = computeAccommodationFinancials(a, { USD: rate, EUR: eurRate });
       unifiedItems.push({
         id: `synth-acc-${a.id}`,
         trip_id: tripId,
@@ -256,12 +264,12 @@ export function computeDre(params: DreEngineParams): DreGlobalResult {
         category: 'accommodation',
         amount: a.price_total,
         currency: a.currency,
-        amount_usd: toUsd(a.price_total, a.currency),
-        amount_brl: toBrl(a.price_total, a.currency),
-        exchange_rate: rate,
+        amount_usd: Number((financials.realBrlTotal / rate).toFixed(2)),
+        amount_brl: financials.realBrlTotal,
+        exchange_rate: financials.effectiveRateToBrl,
         paid_by_id: undefined,
         beneficiary_ids: a.guest_ids || [],
-        date: a.check_in,
+        date: a.purchase_date || a.check_in,
         status: isPaid ? 'paid' : 'pending',
         is_synthetic: true
       });
@@ -368,8 +376,8 @@ export function computeDre(params: DreEngineParams): DreGlobalResult {
   });
 
   // Calcular economia de Gift Cards
-  const gcNominalUsd = giftCards.reduce((acc, g) => acc + (g.currency === 'USD' ? g.nominal_value : g.nominal_value / rate), 0);
-  const gcNetCostUsd = giftCards.reduce((acc, g) => acc + (g.currency === 'USD' ? g.net_cost : g.net_cost / rate), 0);
+  const gcNominalUsd = giftCards.reduce((acc, g) => acc + toUsd(g.nominal_value, g.currency), 0);
+  const gcNetCostUsd = giftCards.reduce((acc, g) => acc + toUsd(g.net_cost, g.currency), 0);
   const giftCardSavingsUsd = Math.max(0, gcNominalUsd - gcNetCostUsd);
   const giftCardSavingsBrl = giftCardSavingsUsd * rate;
 
@@ -447,11 +455,11 @@ export function computeDre(params: DreEngineParams): DreGlobalResult {
 
   // Totais Gerais Consolidados
   const totalPlannedUsd = categorySummaries.reduce((acc, c) => acc + c.planned_usd, 0);
-  const totalPlannedBrl = totalPlannedUsd * rate;
+  const totalPlannedBrl = categorySummaries.reduce((acc, c) => acc + c.planned_brl, 0);
   const totalActualUsd = categorySummaries.reduce((acc, c) => acc + c.actual_usd, 0);
-  const totalActualBrl = totalActualUsd * rate;
+  const totalActualBrl = categorySummaries.reduce((acc, c) => acc + c.actual_brl, 0);
   const totalPendingUsd = categorySummaries.reduce((acc, c) => acc + c.pending_usd, 0);
-  const totalPendingBrl = totalPendingUsd * rate;
+  const totalPendingBrl = categorySummaries.reduce((acc, c) => acc + c.pending_brl, 0);
   const totalToProvisionUsd = Math.max(0, totalPlannedUsd - totalActualUsd);
   const totalToProvisionBrl = totalToProvisionUsd * rate;
   const totalVarianceUsd = totalPlannedUsd - totalActualUsd;

@@ -5,6 +5,8 @@ import { useAuth } from '../../context/AuthContext';
 import { deriveAge } from '../../data/mappers/participantMapper';
 import { LEGAL_VERSION } from '../legal/legalTexts';
 import { todayLocalIso } from '../../services/dateUtils';
+import { inferDefaultCurrencyFromDestination } from '../../services/exchangeRateService';
+import type { Currency } from '../../types/database.types';
 
 interface RascunhoParticipante {
   full_name: string;
@@ -36,6 +38,15 @@ export const TripWizard: React.FC = () => {
   const [destino, setDestino] = useState('');
   const [ida, setIda] = useState('');
   const [volta, setVolta] = useState('');
+  const [moedaBase, setMoedaBase] = useState<Currency>('USD');
+  const [moedaTocada, setMoedaTocada] = useState(false);
+
+  const alterarDestino = (val: string) => {
+    setDestino(val);
+    if (!moedaTocada) {
+      setMoedaBase(inferDefaultCurrencyFromDestination(val, titulo));
+    }
+  };
 
   const [pessoas, setPessoas] = useState<RascunhoParticipante[]>([participanteVazio()]);
   const [consentimentoMenores, setConsentimentoMenores] = useState(false);
@@ -91,7 +102,7 @@ export const TripWizard: React.FC = () => {
         destination_main: destino.trim(),
         start_date: ida,
         end_date: volta,
-        currency_base: 'USD',
+        currency_base: moedaBase,
         status: 'planning',
       });
     } catch {
@@ -166,9 +177,9 @@ export const TripWizard: React.FC = () => {
 
         {passo === 1 && (
           <div className="space-y-3">
-            <input className={campo} placeholder="Nome da viagem (ex: Miami e Orlando 2026)" value={titulo} onChange={e => setTitulo(e.target.value)} />
-            <input className={campo} placeholder="Destino principal (ex: Orlando, EUA)" value={destino} onChange={e => setDestino(e.target.value)} />
-            <div className="grid grid-cols-2 gap-3">
+            <input className={campo} placeholder="Nome da viagem (ex: Espanha e Roma 2026)" value={titulo} onChange={e => setTitulo(e.target.value)} />
+            <input className={campo} placeholder="Destino principal (ex: Madrid e Roma)" value={destino} onChange={e => alterarDestino(e.target.value)} />
+            <div className="grid grid-cols-3 gap-3">
               <label className="text-xs text-ink-400">
                 Ida
                 <input type="date" className={`${campo} mt-1`} value={ida} onChange={e => setIda(e.target.value)} />
@@ -176,6 +187,22 @@ export const TripWizard: React.FC = () => {
               <label className="text-xs text-ink-400">
                 Volta
                 <input type="date" className={`${campo} mt-1`} value={volta} onChange={e => setVolta(e.target.value)} />
+              </label>
+              <label className="text-xs text-ink-400">
+                Moeda Base
+                <select
+                  className={`${campo} mt-1`}
+                  value={moedaBase}
+                  onChange={e => {
+                    const v = e.target.value as Currency;
+                    setMoedaBase(v);
+                    setMoedaTocada(true);
+                  }}
+                >
+                  <option value="EUR">Euro (€)</option>
+                  <option value="USD">Dólar (US$)</option>
+                  <option value="BRL">Real (R$)</option>
+                </select>
               </label>
             </div>
           </div>

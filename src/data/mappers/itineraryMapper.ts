@@ -1,4 +1,4 @@
-import type { ItineraryItem } from '../../types/database.types';
+import type { ItineraryItem, Currency } from '../../types/database.types';
 
 /** Linha da tabela public.itinerary_items exatamente como o Postgres devolve. */
 export interface ItineraryItemRow {
@@ -14,7 +14,7 @@ export interface ItineraryItemRow {
   location: string | null;
   participant_ids: string[];
   estimated_cost: number | null;
-  currency: 'USD' | 'BRL' | null;
+  currency: Currency | null;
   payment_method_id: string | null;
   status: 'planned' | 'confirmed' | 'optional' | 'completed' | 'cancelled';
   min_height_cm: number | null;

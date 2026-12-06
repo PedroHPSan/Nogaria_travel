@@ -3,11 +3,14 @@ import { Calculator, DollarSign, CheckCircle2, Clock, Sparkles } from 'lucide-re
 import { KpiCard } from '../../../components/ui/KpiCard';
 import type { DreGlobalResult } from '../../../services/dreEngine';
 import type { Currency } from '../../../types/database.types';
+import { formatDreValue } from './dreUtils';
 
 interface DreKpiGridProps {
   dreResult: DreGlobalResult;
   expensesCount: number;
   currency: Currency;
+  activeForeignCurrency?: 'USD' | 'EUR';
+  eurExchangeRate?: number;
   formatVal: (valUsd: number, valBrl: number) => string;
 }
 
@@ -15,6 +18,8 @@ export const DreKpiGrid: React.FC<DreKpiGridProps> = ({
   dreResult,
   expensesCount,
   currency,
+  activeForeignCurrency = 'USD',
+  eurExchangeRate,
   formatVal,
 }) => (
   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -25,8 +30,8 @@ export const DreKpiGrid: React.FC<DreKpiGridProps> = ({
       value={formatVal(dreResult.total_planned_usd, dreResult.total_planned_brl)}
       sublabel={
         currency === 'BRL'
-          ? `≈ US$ ${dreResult.total_planned_usd.toLocaleString('en-US', { minimumFractionDigits: 2 })}`
-          : `≈ R$ ${dreResult.total_planned_brl.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
+          ? `≈ ${formatDreValue(dreResult.total_planned_usd, dreResult.total_planned_brl, activeForeignCurrency, eurExchangeRate)}`
+          : `≈ ${formatDreValue(dreResult.total_planned_usd, dreResult.total_planned_brl, 'BRL', eurExchangeRate)}`
       }
     />
 

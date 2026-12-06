@@ -4,7 +4,7 @@ export type UserRole = 'admin' | 'organizer' | 'participant' | 'viewer' | 'devel
 
 export type WhatsAppRoutingMode = 'shared_platform' | 'dedicated_waba';
 
-export type Currency = 'USD' | 'BRL';
+export type Currency = 'USD' | 'EUR' | 'BRL';
 
 export interface Profile {
   id: string;
@@ -120,6 +120,9 @@ export interface Accommodation {
   parking_fee_per_night?: number;
   is_breakfast_included: boolean;
   currency: Currency;
+  purchase_date?: string;
+  fx_rate_used?: number;
+  amount_brl?: number;
   status: 'confirmed' | 'planning' | 'replaced' | 'cancelled';
   replacement_reason?: string;
   linked_decision_id?: string;

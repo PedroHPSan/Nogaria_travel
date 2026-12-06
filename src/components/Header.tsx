@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { Plane, ShieldAlert, Sparkles, DollarSign, Plus, ChevronDown, Building2, RefreshCw, Users, LogOut, Sun, Moon, ShieldCheck, MessageCircle } from 'lucide-react';
+import { Plane, ShieldAlert, Sparkles, Plus, ChevronDown, Building2, RefreshCw, Users, LogOut, Sun, Moon, ShieldCheck, MessageCircle } from 'lucide-react';
 import { useTrip } from '../context/TripContext';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
+import type { Currency } from '../types/database.types';
 import { TripModal } from './modals/TripModal';
 import { TeamModal } from './modals/TeamModal';
 import { DataPrivacyModal } from './modals/DataPrivacyModal';
@@ -26,7 +27,11 @@ export const Header: React.FC<HeaderProps> = ({ onOpenAudit, onOpenAi }) => {
     setCurrency,
     exchangeRate,
     setExchangeRate,
-    exchangeRateDate
+    exchangeRateDate,
+    eurExchangeRate,
+    setEurExchangeRate,
+    eurExchangeRateDate,
+    activeForeignCurrency,
   } = useTrip();
 
   const { profile, signOut } = useAuth();
@@ -44,10 +49,18 @@ export const Header: React.FC<HeaderProps> = ({ onOpenAudit, onOpenAi }) => {
   const criticalCount = auditFindings.filter(f => f.severity === 'critical' && !f.resolved).length;
   const warningCount = auditFindings.filter(f => f.severity === 'warning' && !f.resolved).length;
 
+  const activeForeignRate = activeForeignCurrency === 'EUR' ? eurExchangeRate : exchangeRate;
+  const activeForeignDate = activeForeignCurrency === 'EUR' ? eurExchangeRateDate : exchangeRateDate;
+  const activeForeignSymbol = activeForeignCurrency === 'EUR' ? '€' : 'US$';
+
   const handleSaveRate = () => {
     const val = parseFloat(tempRate);
     if (!isNaN(val) && val > 0) {
-      setExchangeRate(val);
+      if (activeForeignCurrency === 'EUR') {
+        setEurExchangeRate(val);
+      } else {
+        setExchangeRate(val);
+      }
     }
     setIsEditingRate(false);
   };
@@ -123,20 +136,21 @@ export const Header: React.FC<HeaderProps> = ({ onOpenAudit, onOpenAi }) => {
           </div>
 
           <div className="flex items-center gap-2 md:gap-3">
-            {/* Live Exchange Rate Display */}
+            {/* Live Exchange Rate Display (EUR/BRL + USD/BRL over Real Brasileiro) */}
             <div className="hidden lg:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-ink-900/90 border border-ink-800 text-xs">
               <RefreshCw className="w-3.5 h-3.5 text-success-400" />
               {isEditingRate ? (
                 <div className="flex items-center gap-1">
-                  <span className="text-ink-400 text-[11px]">US$ 1 = R$</span>
+                  <span className="text-ink-400 text-[11px]">{activeForeignSymbol} 1 = R$</span>
                   <input
                     type="number"
                     step="0.0001"
                     value={tempRate}
                     onChange={e => setTempRate(e.target.value)}
-                    className="w-14 px-1 py-0.5 rounded bg-ink-950 border border-success-500 text-ink-100 text-xs font-bold"
+                    className="w-16 px-1 py-0.5 rounded bg-ink-950 border border-success-500 text-ink-100 text-xs font-bold"
                   />
                   <button
+                    type="button"
                     onClick={handleSaveRate}
                     className="px-2 py-0.5 rounded bg-success-600 text-white font-bold text-[10px]"
                   >
@@ -145,15 +159,28 @@ export const Header: React.FC<HeaderProps> = ({ onOpenAudit, onOpenAi }) => {
                 </div>
               ) : (
                 <button
+                  type="button"
                   onClick={() => {
-                    setTempRate(exchangeRate.toString());
+                    setTempRate(activeForeignRate.toString());
                     setIsEditingRate(true);
                   }}
-                  className="hover:text-success-300 transition text-ink-300 font-semibold text-[11px] flex items-center gap-1"
-                  title="Clique para ajustar a cotação atual"
+                  className="hover:text-success-300 transition text-ink-300 font-semibold text-[11px] flex items-center gap-1.5"
+                  title="Cotações diárias sobre o Real Brasileiro — clique para ajustar manualmente"
                 >
-                  <span>Cotação Hoje ({exchangeRateDate}):</span>
-                  <strong className="text-success-400 font-mono">R$ {exchangeRate.toFixed(2)}</strong>
+                  <span className="text-ink-400">Hoje ({activeForeignDate}):</span>
+                  {activeForeignCurrency === 'EUR' ? (
+                    <>
+                      <strong className="text-success-400 font-mono">€ R$ {eurExchangeRate.toFixed(2)}</strong>
+                      <span className="text-ink-600">•</span>
+                      <span className="text-ink-400 font-mono">US$ R$ {exchangeRate.toFixed(2)}</span>
+                    </>
+                  ) : (
+                    <>
+                      <strong className="text-success-400 font-mono">US$ R$ {exchangeRate.toFixed(2)}</strong>
+                      <span className="text-ink-600">•</span>
+                      <span className="text-ink-400 font-mono">€ R$ {eurExchangeRate.toFixed(2)}</span>
+                    </>
+                  )}
                 </button>
               )}
             </div>
@@ -172,18 +199,27 @@ export const Header: React.FC<HeaderProps> = ({ onOpenAudit, onOpenAi }) => {
             </div>
 
             {/* Currency Switcher */}
-            <button
-              onClick={() => setCurrency(currency === 'USD' ? 'BRL' : 'USD')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition ${
-                currency === 'BRL'
-                  ? 'bg-success-500/20 text-success-300 border-success-500/40 shadow-sm'
-                  : 'bg-ink-800/80 text-ink-200 border-ink-700 hover:bg-ink-700'
-              }`}
-              title={`Moeda ativa: ${currency}. Clique para recalcular os valores em ${currency === 'USD' ? 'Reais (R$)' : 'Dólares (US$)'}`}
+            <div
+              className="flex items-center rounded-lg bg-ink-900/90 border border-ink-800 p-0.5 text-[11px] font-bold"
+              role="group"
+              aria-label="Moeda de exibição"
             >
-              <DollarSign className="w-3.5 h-3.5 text-success-400" />
-              <span>{currency} {currency === 'BRL' ? `(R$ ${exchangeRate.toFixed(2)})` : ''}</span>
-            </button>
+              {(['EUR', 'BRL', 'USD'] as Currency[]).map(curr => (
+                <button
+                  key={curr}
+                  type="button"
+                  onClick={() => setCurrency(curr)}
+                  className={`px-2 py-1 rounded-md transition ${
+                    currency === curr
+                      ? 'bg-success-500/20 text-success-300 border border-success-500/40'
+                      : 'text-ink-400 hover:text-ink-200 border border-transparent'
+                  }`}
+                  title={`Exibir valores em ${curr}`}
+                >
+                  {curr}
+                </button>
+              ))}
+            </div>
 
             {/* Audit Status Button */}
             <button

@@ -14,6 +14,15 @@ describe('ptax (#32)', () => {
     expect(url).toContain('$orderby=dataHoraCotacao%20desc');
   });
 
+  it('monta a URL CotacaoMoedaPeriodo para EUR filtrando fechamento PTAX', () => {
+    const url = buildPtaxUrl('2026-09-01', '2026-09-08', 'EUR');
+    expect(url).toContain("CotacaoMoedaPeriodo(moeda=@moeda,dataInicial=@dataInicial,dataFinalCotacao=@dataFinalCotacao)");
+    expect(url).toContain("@moeda='EUR'");
+    expect(url).toContain("@dataInicial='09-01-2026'");
+    expect(url).toContain("@dataFinalCotacao='09-08-2026'");
+    expect(url).toContain("tipoBoletim%20eq%20'Fechamento'");
+  });
+
   it('extrai uma taxa de venda por dia', () => {
     const rates = parsePtaxResponse({
       value: [

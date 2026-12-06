@@ -11,6 +11,12 @@ interface DreHeaderProps {
     date: string;
     source: ExchangeRateSource;
   };
+  eurExchangeInfo?: {
+    rate: number;
+    date: string;
+    source: ExchangeRateSource;
+  };
+  activeForeignCurrency?: 'USD' | 'EUR';
   copySuccess: boolean;
   onOpenBudget: () => void;
   onCopySummary: () => void;
@@ -19,6 +25,8 @@ interface DreHeaderProps {
 
 export const DreHeader: React.FC<DreHeaderProps> = ({
   exchangeInfo,
+  eurExchangeInfo,
+  activeForeignCurrency = 'USD',
   copySuccess,
   onOpenBudget,
   onCopySummary,
@@ -26,14 +34,22 @@ export const DreHeader: React.FC<DreHeaderProps> = ({
 }) => {
   const { activeRole } = useAuth();
   const canWrite = activeRole !== null && activeRole !== 'viewer';
+  const primary = activeForeignCurrency === 'EUR' && eurExchangeInfo ? eurExchangeInfo : exchangeInfo;
+  const primarySymbol = activeForeignCurrency === 'EUR' && eurExchangeInfo ? '1 €' : '1 US$';
+  const secondaryText =
+    activeForeignCurrency === 'EUR'
+      ? ` • US$ 1 = R$ ${exchangeInfo.rate.toFixed(2)}`
+      : eurExchangeInfo
+        ? ` • € 1 = R$ ${eurExchangeInfo.rate.toFixed(2)}`
+        : '';
 
   return (
     <div className="hero-banner relative overflow-hidden rounded-2xl p-6 border border-ink-800 shadow-2xl">
       <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-info-500/10 border border-info-500/30 text-info-400 text-xs font-semibold mb-2">
+          <div className="inline-flex flex-wrap items-center gap-2 px-3 py-1 rounded-full bg-info-500/10 border border-info-500/30 text-info-400 text-xs font-semibold mb-2">
             <FileSpreadsheet className="w-3.5 h-3.5" />
-            DRE Gerencial • Cotação {RATE_SOURCE_LABEL[exchangeInfo.source]} ({exchangeInfo.date}): R$ {exchangeInfo.rate.toFixed(2)} • no cartão ≈ R$ {cardEffectiveRate(exchangeInfo.rate).toFixed(2)}
+            DRE Gerencial • {primarySymbol} = R$ {primary.rate.toFixed(2)} ({RATE_SOURCE_LABEL[primary.source]} {primary.date}) • cartão ≈ R$ {cardEffectiveRate(primary.rate).toFixed(2)}{secondaryText}
           </div>
           <h2 className="text-2xl lg:text-3xl font-extrabold text-ink-100 tracking-tight">
             DRE da Viagem: Planejado vs. Realizado

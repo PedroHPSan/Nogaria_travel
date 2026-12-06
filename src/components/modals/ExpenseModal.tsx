@@ -1,9 +1,16 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { BaseModal } from './BaseModal';
-import type { Expense, Participant } from '../../types/database.types';
+import type { Currency, Expense, Participant } from '../../types/database.types';
 import { todayLocalIso } from '../../services/dateUtils';
+import {
+  CURRENCY_SYMBOL,
+  DEFAULT_EUR_EXCHANGE_RATE,
+  formatOriginalCurrency,
+  type ExchangeRateInfo,
+  type ForeignCurrency,
+} from '../../services/exchangeRateService';
 
-const EXPENSE_CURRENCY_OPTIONS: readonly Expense['currency'][] = ['USD', 'BRL'];
+const EXPENSE_CURRENCY_OPTIONS: readonly Expense['currency'][] = ['EUR', 'USD', 'BRL'];
 const EXPENSE_STATUS_OPTIONS: readonly Expense['status'][] = ['paid', 'pending', 'reimbursed'];
 
 interface ExpenseModalProps {
@@ -13,8 +20,11 @@ interface ExpenseModalProps {
   initialData?: Expense | null;
   participants: Participant[];
   tripId: string;
-  /** Cotação do dia no app (PTAX/mercado). Congelada na despesa ao criar; na edição prevalece a taxa gravada. */
+  /** Cotação USD/BRL do dia no app (PTAX/mercado). Congelada na despesa ao criar; na edição prevalece a taxa gravada. */
   defaultExchangeRate: number;
+  eurExchangeRate?: number;
+  defaultCurrency?: Currency;
+  lookupHistoricalRate?: (currency: ForeignCurrency, purchaseDateIso: string) => Promise<ExchangeRateInfo>;
 }
 
 const CATEGORIES: { id: Expense['category']; label: string }[] = [
@@ -35,41 +45,68 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
   initialData,
   participants,
   tripId,
-  defaultExchangeRate
+  defaultExchangeRate,
+  eurExchangeRate = DEFAULT_EUR_EXCHANGE_RATE,
+  defaultCurrency = 'USD',
+  lookupHistoricalRate,
 }) => {
   const [description, setDescription] = useState('');
   const [amount, setAmount] = useState<number | ''>(100);
-  const [currency, setCurrency] = useState<Expense['currency']>('USD');
-  const [exchangeRate, setExchangeRate] = useState<number>(defaultExchangeRate);
+  const [currency, setCurrency] = useState<Expense['currency']>(defaultCurrency);
+  const [exchangeRate, setExchangeRate] = useState<number>(defaultCurrency === 'EUR' ? eurExchangeRate : defaultExchangeRate);
+  const [rateLookupNote, setRateLookupNote] = useState<string | null>(null);
   const [category, setCategory] = useState<Expense['category']>('food');
   const [paidById, setPaidById] = useState('');
   const [beneficiaryIds, setBeneficiaryIds] = useState<string[]>([]);
   const [date, setDate] = useState('');
   const [status, setStatus] = useState<Expense['status']>('paid');
+  const lookupSeqRef = useRef(0);
 
   useEffect(() => {
+    if (!isOpen) return;
+    setRateLookupNote(null);
     if (initialData) {
+      const curr = initialData.currency || defaultCurrency;
+      const fallbackRate = curr === 'EUR' ? eurExchangeRate : curr === 'BRL' ? 1 : defaultExchangeRate;
       setDescription(initialData.description || '');
       setAmount(initialData.amount ?? 100);
-      setCurrency(initialData.currency || 'USD');
-      setExchangeRate(initialData.exchange_rate || defaultExchangeRate);
+      setCurrency(curr);
+      setExchangeRate(initialData.exchange_rate || fallbackRate);
       setCategory(initialData.category || 'food');
       setPaidById(initialData.paid_by_id || '');
       setBeneficiaryIds(initialData.beneficiary_ids || []);
       setDate(initialData.date || todayLocalIso());
       setStatus(initialData.status || 'paid');
     } else {
+      const fallbackRate = defaultCurrency === 'EUR' ? eurExchangeRate : defaultCurrency === 'BRL' ? 1 : defaultExchangeRate;
       setDescription('');
       setAmount(100);
-      setCurrency('USD');
-      setExchangeRate(defaultExchangeRate);
+      setCurrency(defaultCurrency);
+      setExchangeRate(fallbackRate);
       setCategory('food');
       setPaidById(participants[0]?.id || '');
       setBeneficiaryIds(participants.map(p => p.id));
       setDate(todayLocalIso());
       setStatus('paid');
     }
-  }, [initialData, isOpen, participants]);
+  }, [initialData, isOpen, participants, defaultExchangeRate, eurExchangeRate, defaultCurrency]);
+
+  const resolveRateFor = async (nextCurrency: Expense['currency'], nextDate: string) => {
+    if (nextCurrency === 'BRL') {
+      setExchangeRate(1);
+      setRateLookupNote(null);
+      return;
+    }
+    const spot = nextCurrency === 'EUR' ? eurExchangeRate : defaultExchangeRate;
+    setExchangeRate(spot);
+    if (!lookupHistoricalRate || !nextDate) return;
+
+    const seq = ++lookupSeqRef.current;
+    const info = await lookupHistoricalRate(nextCurrency, nextDate);
+    if (seq !== lookupSeqRef.current) return;
+    setExchangeRate(info.rate);
+    setRateLookupNote(`Cotação de ${nextDate}: R$ ${info.rate.toFixed(4)}`);
+  };
 
   const toggleBeneficiary = (id: string) => {
     setBeneficiaryIds(prev =>
@@ -77,8 +114,11 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
     );
   };
 
-  const amountUsd = currency === 'USD' ? Number(amount) || 0 : (Number(amount) || 0) / exchangeRate;
-  const amountBrl = currency === 'BRL' ? Number(amount) || 0 : (Number(amount) || 0) * exchangeRate;
+  const numericAmount = Number(amount) || 0;
+  const safeUsdRate = defaultExchangeRate > 0 ? defaultExchangeRate : 5.62;
+  const safeSelectedRate = exchangeRate > 0 ? exchangeRate : (currency === 'EUR' ? eurExchangeRate : safeUsdRate);
+  const amountBrl = currency === 'BRL' ? numericAmount : numericAmount * safeSelectedRate;
+  const amountUsd = currency === 'USD' ? numericAmount : amountBrl / safeUsdRate;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -141,24 +181,34 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
               value={currency}
               onChange={e => {
                 const next = EXPENSE_CURRENCY_OPTIONS.find(opt => opt === e.target.value);
-                if (next) setCurrency(next);
+                if (next) {
+                  setCurrency(next);
+                  void resolveRateFor(next, date);
+                }
               }}
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500 font-bold"
             >
+              <option value="EUR">Euro (€)</option>
               <option value="USD">Dólar (US$)</option>
               <option value="BRL">Real (R$)</option>
             </select>
           </div>
 
           <div>
-            <label className="block text-ink-300 font-semibold mb-1">Cotação Câmbio</label>
+            <label className="block text-ink-300 font-semibold mb-1">
+              Cotação {currency === 'BRL' ? 'Câmbio' : `${CURRENCY_SYMBOL[currency]}/R$`}
+            </label>
             <input
               type="number"
               min="1"
               step="0.0001"
+              disabled={currency === 'BRL'}
               value={exchangeRate}
-              onChange={e => setExchangeRate(Number(e.target.value))}
-              className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500 font-semibold"
+              onChange={e => {
+                setExchangeRate(Number(e.target.value));
+                setRateLookupNote(null);
+              }}
+              className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500 font-semibold disabled:opacity-50"
             />
           </div>
 
@@ -183,9 +233,9 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
 
         {/* Currency preview */}
         <div className="p-3 rounded-xl bg-ink-950/60 border border-ink-800 flex items-center justify-between text-ink-300 font-medium">
-          <span>Equivalente Convertido:</span>
+          <span>{rateLookupNote ? `Custo Real (${rateLookupNote}):` : 'Equivalente Convertido:'}</span>
           <span className="font-bold text-ink-100">
-            US$ {amountUsd.toFixed(2)} / R$ {amountBrl.toFixed(2)}
+            {formatOriginalCurrency(amountBrl, 'BRL')} • {formatOriginalCurrency(amountUsd, 'USD')}
           </span>
         </div>
 
@@ -212,7 +262,13 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
             <input
               type="date"
               value={date}
-              onChange={e => setDate(e.target.value)}
+              onChange={e => {
+                const nextDate = e.target.value;
+                setDate(nextDate);
+                if (!initialData?.id && currency !== 'BRL') {
+                  void resolveRateFor(currency, nextDate);
+                }
+              }}
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500"
             />
           </div>

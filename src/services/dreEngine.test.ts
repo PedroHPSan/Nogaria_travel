@@ -108,4 +108,68 @@ describe('dreEngine', () => {
     expect(result.settlements[0].to_name).toBe('Pedro');
     expect(result.settlements[0].amount_brl).toBe(4500);
   });
+
+  it('preserva custo histórico em BRL de hospedagem em EUR na data da compra vs flutuante hoje', () => {
+    const result = computeDre({
+      expenses: [],
+      participants: mockParticipants,
+      accommodations: [
+        {
+          id: 'acc-eur-locked',
+          trip_id: 'trip-1',
+          name: 'Hotel Madrid',
+          address: 'Gran Vía',
+          city: 'Madrid',
+          check_in: '2026-12-11',
+          check_out: '2026-12-15',
+          guest_ids: ['p-pedro', 'p-barbara'],
+          price_total: 1000,
+          is_breakfast_included: true,
+          currency: 'EUR',
+          purchase_date: '2026-08-14',
+          fx_rate_used: 6.05,
+          amount_brl: 6050,
+          status: 'confirmed',
+        },
+        {
+          id: 'acc-brl',
+          trip_id: 'trip-1',
+          name: 'Hotel Roma (Parcelado R$)',
+          address: 'Via Nazionale',
+          city: 'Roma',
+          check_in: '2026-12-20',
+          check_out: '2026-12-24',
+          guest_ids: ['p-pedro', 'p-barbara'],
+          price_total: 4200,
+          is_breakfast_included: false,
+          currency: 'BRL',
+          status: 'confirmed',
+        },
+        {
+          id: 'acc-eur-pending',
+          trip_id: 'trip-1',
+          name: 'Hotel Toledo (Pagar no local)',
+          address: 'Casco Histórico',
+          city: 'Toledo',
+          check_in: '2026-12-16',
+          check_out: '2026-12-17',
+          guest_ids: ['p-pedro', 'p-barbara'],
+          price_total: 200,
+          is_breakfast_included: false,
+          currency: 'EUR',
+          status: 'planning',
+        },
+      ],
+      exchangeRate: 5.5,
+      eurExchangeRate: 6.5,
+      currency: 'EUR',
+    });
+
+    const accCat = result.categories.find(c => c.category === 'accommodation');
+    // Confirmados: 6050 (travado na compra em EUR a 6.05) + 4200 (BRL fixo) = 10250
+    expect(accCat?.actual_brl).toBe(10250);
+    // Planejado sem purchase_date flutua na cotação atual de EUR (200 * 6.50 = 1300)
+    expect(accCat?.pending_brl).toBe(1300);
+    expect(result.total_actual_brl).toBe(10250);
+  });
 });

@@ -3,6 +3,7 @@ import { AlertTriangle, Edit2, Sparkles, Trash2 } from 'lucide-react';
 import { Avatar } from '../../../components/Avatar';
 import { useAuth } from '../../../context/AuthContext';
 import { participantsBelowMinHeight } from '../../../services/eligibility';
+import { formatOriginalCurrency } from '../../../services/exchangeRateService';
 import type { ItineraryItem, Participant } from '../../../types/database.types';
 
 interface ItineraryItemCardProps {
@@ -107,7 +108,9 @@ export const ItineraryItemCard: React.FC<ItineraryItemCardProps> = ({
         </div>
 
         {item.estimated_cost !== undefined && item.estimated_cost > 0 && (
-          <span className="text-success-400 font-bold">Custo Est.: US$ {item.estimated_cost}</span>
+          <span className="text-success-400 font-bold">
+            Custo Est.: {formatOriginalCurrency(item.estimated_cost, item.currency || 'USD')}
+          </span>
         )}
       </div>
 
