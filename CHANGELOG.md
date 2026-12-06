@@ -10,6 +10,43 @@ no commit correspondente — ver "Versionamento" no `CLAUDE.md`.
 > "primeira versão" do produto — o app já estava em uso real pela família
 > (issues #18–#59, ver `roadmap-ia-issues-2026-09` na memória do projeto).
 
+## [1.9.0] - 2026-12-06
+
+### Adicionado
+- **Forma de pagamento e IOF nas hospedagens (#129):** cada hospedagem guarda
+  `payment_method` (cartão internacional, débito/pré-pago/conta global,
+  espécie ou pagamento em R$ a empresa no Brasil) e o custo real em R$ soma o
+  IOF correspondente — 3,5% (Decreto 12.499/2025), inclusive em site
+  estrangeiro que cobra em reais. `fx_rate_used` passa a ser sempre a cotação
+  sem IOF; `amount_brl` travado já inclui o IOF
+  (`20261206200000_accommodation_payment_method.sql`, `src/services/iof.ts`).
+- **Euro (EUR) e câmbio histórico (08766c3, #128):** moeda EUR em viagens,
+  hospedagens, voos, transportes, roteiro, gift cards e despesas; cotação diária
+  PTAX EUR/BRL no `exchange-rate-sync`; custo de hospedagem travado pela cotação
+  da data da compra (`purchase_date`, `fx_rate_used`, `amount_brl`)
+  (`20261206180000_euro_and_historical_fx.sql`).
+- **Fase 1 pré-beta (#118):** RLS separando leitura e escrita nas tabelas de
+  domínio, cota de IA atômica (`reserve_ai_quota`), número de WhatsApp
+  compartilhado com opt-in por código e correções de produto pré-beta.
+- **Padrões de desenvolvimento e operação (#106):** módulo `observability`,
+  lint de fronteiras de camada, checagem do ledger de migrations, condições ao
+  vivo no replanejamento, ETA no digest e novas tools de IA.
+
+### Corrigido
+- **Migration do Euro (#128):** `\b` → `\y` e `drop constraint if exists` em
+  `20261206180000_euro_and_historical_fx.sql`; o arquivo em `main` não
+  rodava do zero e agora é igual ao que foi aplicado em produção.
+- **IOF em dobro ao reabrir hospedagem (#129):** resolvido pela forma de
+  pagamento persistida.
+- **CSP (#127):** APIs de câmbio (BCB Olinda, Frankfurter, AwesomeAPI)
+  liberadas em `connect-src`.
+
+### Segurança
+- **Endurecimento da IA integrada (#105):** webhook do WhatsApp com HMAC em
+  tempo constante e fail-closed, `ai_provider_configs` só para admins,
+  `ai_usage_logs` append-only, bucket `trip-documents` privado com Signed URLs,
+  papel `viewer` sem escrita e validação anti-injection do histórico.
+
 ## [1.8.0] - 2026-12-02
 
 ### Adicionado
