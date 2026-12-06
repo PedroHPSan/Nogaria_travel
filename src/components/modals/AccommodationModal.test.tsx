@@ -57,7 +57,79 @@ describe('AccommodationModal — BRL vs EUR com cotação na data da compra', ()
       price_total: 4800,
       fx_rate_used: 1,
       amount_brl: 4800,
+      payment_method: 'domestic_brl',
     });
+  });
+
+  it('em Real pago com cartão em site estrangeiro soma IOF de 3,5%', () => {
+    const onSave = vi.fn();
+    const { container } = render(
+      <AccommodationModal
+        isOpen={true}
+        onClose={vi.fn()}
+        onSave={onSave}
+        participants={PARTICIPANTS}
+        tripId="trip-eu-1"
+        defaultCurrency="EUR"
+        defaultCity="Madrid"
+        defaultCheckIn="2026-12-11"
+        defaultCheckOut="2026-12-15"
+        spotRates={{ USD: 5.5, EUR: 6.2 }}
+      />,
+    );
+
+    fireEvent.change(screen.getByPlaceholderText(/Hotel Urban Madrid/i), { target: { value: 'Ibis Madrid' } });
+    fireEvent.click(screen.getByRole('button', { name: /Pago em Real \(R\$\)/i }));
+    fireEvent.change(screen.getByLabelText(/Forma de Pagamento/i), { target: { value: 'international_card' } });
+    fireEvent.change(container.querySelectorAll('input[type="number"]')[0], { target: { value: '4800' } });
+
+    // 4.800 + 3,5% = 4.968
+    expect(screen.getByText('R$ 4.968,00')).toBeDefined();
+    expect(screen.getByText(/inclui IOF R\$ 168,00/)).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: /Salvar Hospedagem/i }));
+    expect(onSave.mock.calls[0][0]).toMatchObject({
+      currency: 'BRL',
+      price_total: 4800,
+      amount_brl: 4968,
+      payment_method: 'international_card',
+    });
+  });
+
+  it('reabrir hospedagem paga no cartão não aplica o IOF duas vezes', () => {
+    const onSave = vi.fn();
+    render(
+      <AccommodationModal
+        isOpen={true}
+        onClose={vi.fn()}
+        onSave={onSave}
+        participants={PARTICIPANTS}
+        tripId="trip-eu-1"
+        spotRates={{ USD: 5.5, EUR: 6.45 }}
+        initialData={{
+          id: 'acc-1',
+          trip_id: 'trip-eu-1',
+          name: 'Hotel Artemide Roma',
+          address: '',
+          city: 'Roma',
+          check_in: '2026-12-20T15:00',
+          check_out: '2026-12-24T11:00',
+          guest_ids: ['p-1'],
+          price_total: 1000,
+          is_breakfast_included: false,
+          currency: 'EUR',
+          purchase_date: '2026-08-14',
+          fx_rate_used: 6,
+          amount_brl: 6210,
+          payment_method: 'international_card',
+          status: 'confirmed',
+        }}
+      />,
+    );
+
+    expect(screen.getByText('R$ 6.210,00')).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: /Salvar Hospedagem/i }));
+    expect(onSave.mock.calls[0][0]).toMatchObject({ fx_rate_used: 6, amount_brl: 6210, payment_method: 'international_card' });
   });
 
   it('busca cotação histórica do Euro na data da compra e trava custo real e diária em R$', async () => {
@@ -101,9 +173,9 @@ describe('AccommodationModal — BRL vs EUR com cotação na data da compra', ()
       expect(screen.getByText(/PTAX BCB \(14\/08\/2026\): 1 EUR = R\$ 6\.1420/)).toBeDefined();
     });
 
-    // 4 noites * R$ 1.535,50 = R$ 6.142,00
-    expect(screen.getByText('R$ 6.142,00')).toBeDefined();
-    expect(screen.getByText(/R\$ 1\.535,50\/noite/)).toBeDefined();
+    // Cartão internacional (padrão em Euro): 6.142,00 + IOF 3,5% = 6.356,97; 4 noites = 1.589,24
+    expect(screen.getByText('R$ 6.356,97')).toBeDefined();
+    expect(screen.getByText(/R\$ 1\.589,24\/noite/)).toBeDefined();
 
     fireEvent.click(screen.getByRole('button', { name: /Salvar Hospedagem/i }));
 
@@ -115,7 +187,8 @@ describe('AccommodationModal — BRL vs EUR com cotação na data da compra', ()
       price_total: 1000,
       purchase_date: '2026-08-14',
       fx_rate_used: 6.142,
-      amount_brl: 6142,
+      amount_brl: 6356.97,
+      payment_method: 'international_card',
     });
   });
 });

@@ -1,4 +1,5 @@
 import type { Accommodation, Currency } from '../../types/database.types';
+import { isPaymentMethod } from '../../services/iof';
 
 export interface AccommodationRow {
   id: string;
@@ -22,6 +23,7 @@ export interface AccommodationRow {
   purchase_date?: string | null;
   fx_rate_used?: number | string | null;
   amount_brl?: number | string | null;
+  payment_method?: string | null;
   status: Accommodation['status'];
   replacement_reason: string | null;
   linked_decision_id: string | null;
@@ -54,6 +56,7 @@ export function accommodationFromRow(row: AccommodationRow): Accommodation {
     purchase_date: row.purchase_date ?? undefined,
     fx_rate_used: row.fx_rate_used !== null && row.fx_rate_used !== undefined ? Number(row.fx_rate_used) : undefined,
     amount_brl: row.amount_brl !== null && row.amount_brl !== undefined ? Number(row.amount_brl) : undefined,
+    payment_method: isPaymentMethod(row.payment_method) ? row.payment_method : undefined,
     status: row.status,
     replacement_reason: row.replacement_reason ?? undefined,
     linked_decision_id: row.linked_decision_id ?? undefined,
@@ -86,6 +89,7 @@ export function accommodationToInsert(acc: Accommodation): AccommodationRow {
     purchase_date: acc.purchase_date ?? null,
     fx_rate_used: acc.fx_rate_used ?? null,
     amount_brl: acc.amount_brl ?? null,
+    payment_method: acc.payment_method ?? null,
     status: acc.status,
     replacement_reason: acc.replacement_reason ?? null,
     linked_decision_id: acc.linked_decision_id ?? null,

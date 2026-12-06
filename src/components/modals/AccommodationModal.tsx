@@ -4,12 +4,12 @@ import {
   AccommodationPricingSection,
   type AccommodationPricingState,
 } from './AccommodationPricingSection';
-import type { Accommodation, Currency, Participant } from '../../types/database.types';
+import type { Accommodation, Currency, Participant, PaymentMethod } from '../../types/database.types';
+import { defaultPaymentMethodFor } from '../../services/iof';
 import {
-  CARD_IOF_RATE,
   DEFAULT_EUR_EXCHANGE_RATE,
   DEFAULT_EXCHANGE_RATE,
-  cardEffectiveRate,
+  computeAccommodationFinancials,
   type ExchangeRateInfo,
   type ForeignCurrency,
   type FxRatesMap,
@@ -76,12 +76,11 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
     confirmationCode: '',
     purchaseDate: '',
     fxRateUsed: defaultCurrency === 'EUR' ? spotRates.EUR : spotRates.USD,
-    iofApplied: false,
+    paymentMethod: defaultPaymentMethodFor(defaultCurrency),
     fxLookupLabel: null,
     fxLookupLoading: false,
   });
 
-  const baseRateRef = useRef<number>(spotRates.EUR);
   const lookupSeqRef = useRef(0);
 
   useEffect(() => {
@@ -90,7 +89,6 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
       const curr = initialData.currency || 'USD';
       const initialSpot = curr === 'EUR' ? spotRates.EUR : spotRates.USD;
       const lockedRate = initialData.fx_rate_used && initialData.fx_rate_used > 0 ? initialData.fx_rate_used : initialSpot;
-      baseRateRef.current = lockedRate;
       setName(initialData.name || '');
       setChain(initialData.chain || '');
       setAddress(initialData.address || '');
@@ -111,7 +109,7 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
         confirmationCode: initialData.confirmation_code || '',
         purchaseDate: initialData.purchase_date || '',
         fxRateUsed: lockedRate,
-        iofApplied: false,
+        paymentMethod: initialData.payment_method ?? defaultPaymentMethodFor(curr),
         fxLookupLabel: initialData.purchase_date
           ? `Cotação registrada para ${formatBrDate(initialData.purchase_date)}`
           : null,
@@ -119,7 +117,6 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
       });
     } else {
       const initialSpot = defaultCurrency === 'EUR' ? spotRates.EUR : spotRates.USD;
-      baseRateRef.current = initialSpot;
       setName('');
       setChain('');
       setAddress('');
@@ -140,7 +137,7 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
         confirmationCode: '',
         purchaseDate: '',
         fxRateUsed: initialSpot,
-        iofApplied: false,
+        paymentMethod: defaultPaymentMethodFor(defaultCurrency),
         fxLookupLabel: null,
         fxLookupLoading: false,
       });
@@ -154,11 +151,10 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
     const info = await lookupHistoricalRate(foreignCurrency, dateIso);
     if (seq !== lookupSeqRef.current) return;
 
-    baseRateRef.current = info.rate;
     const sourceLabel = info.source === 'ptax' ? 'PTAX BCB' : info.source === 'market' ? 'Mercado' : 'Referência';
     setPricing(prev => ({
       ...prev,
-      fxRateUsed: prev.iofApplied ? cardEffectiveRate(info.rate) : info.rate,
+      fxRateUsed: info.rate,
       fxLookupLoading: false,
       fxLookupLabel: `${sourceLabel} (${formatBrDate(info.lastUpdated)}): 1 ${foreignCurrency} = R$ ${info.rate.toFixed(4)}`,
     }));
@@ -166,11 +162,12 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
 
   const handleChangeCurrency = (nextCurrency: Currency) => {
     const nextSpot = nextCurrency === 'EUR' ? spotRates.EUR : nextCurrency === 'USD' ? spotRates.USD : 1;
-    baseRateRef.current = nextSpot;
     setPricing(prev => ({
       ...prev,
       currency: nextCurrency,
-      fxRateUsed: nextCurrency === 'BRL' ? 1 : (prev.iofApplied ? cardEffectiveRate(nextSpot) : nextSpot),
+      fxRateUsed: nextCurrency === 'BRL' ? 1 : nextSpot,
+      // Real começa sem IOF (empresa no Brasil); o usuário troca para cartão se o site for estrangeiro.
+      paymentMethod: defaultPaymentMethodFor(nextCurrency),
       fxLookupLabel: null,
     }));
     if (nextCurrency !== 'BRL' && pricing.purchaseDate) {
@@ -185,17 +182,8 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
     }
   };
 
-  const handleToggleIof = () => {
-    setPricing(prev => {
-      const nextIof = !prev.iofApplied;
-      const base = prev.iofApplied ? Number((prev.fxRateUsed / (1 + CARD_IOF_RATE)).toFixed(4)) : prev.fxRateUsed;
-      baseRateRef.current = base;
-      return {
-        ...prev,
-        iofApplied: nextIof,
-        fxRateUsed: nextIof ? cardEffectiveRate(base) : base,
-      };
-    });
+  const handleChangePaymentMethod = (paymentMethod: PaymentMethod) => {
+    setPricing(prev => ({ ...prev, paymentMethod }));
   };
 
   const toggleGuest = (id: string) => {
@@ -211,11 +199,20 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
     const total = pricing.priceTotal !== '' ? Number(pricing.priceTotal) : 0;
     const hasPurchaseDate = Boolean(pricing.purchaseDate);
     const fxRate = pricing.currency === 'BRL' ? 1 : (hasPurchaseDate && pricing.fxRateUsed > 0 ? pricing.fxRateUsed : undefined);
-    const amountBrl = pricing.currency === 'BRL'
-      ? Number(total.toFixed(2))
-      : fxRate !== undefined
-        ? Number((total * fxRate).toFixed(2))
-        : undefined;
+    // amount_brl travado já leva o IOF da forma de pagamento; sem trava fica vazio e a DRE marca a mercado.
+    const financials = computeAccommodationFinancials(
+      {
+        price_total: total,
+        currency: pricing.currency,
+        purchase_date: pricing.purchaseDate || undefined,
+        fx_rate_used: fxRate,
+        payment_method: pricing.paymentMethod,
+        check_in: checkIn,
+        check_out: checkOut,
+      },
+      spotRates,
+    );
+    const amountBrl = financials.isHistoricalLocked ? financials.realBrlTotal : undefined;
 
     onSave({
       trip_id: tripId,
@@ -236,6 +233,7 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
       purchase_date: pricing.purchaseDate || undefined,
       fx_rate_used: fxRate,
       amount_brl: amountBrl,
+      payment_method: pricing.paymentMethod,
       status,
       replacement_reason: status === 'replaced' ? replacementReason.trim() : undefined,
       notes: notes.trim() || undefined,
@@ -358,7 +356,7 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
           onPatch={patch => setPricing(prev => ({ ...prev, ...patch }))}
           onChangeCurrency={handleChangeCurrency}
           onChangePurchaseDate={handleChangePurchaseDate}
-          onToggleIof={handleToggleIof}
+          onChangePaymentMethod={handleChangePaymentMethod}
         />
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

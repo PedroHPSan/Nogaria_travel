@@ -1,5 +1,7 @@
 import type { Accommodation, Currency } from '../types/database.types';
 import { todayLocalIso } from './dateUtils';
+import { iofRateFor } from './iof';
+import { round2 } from './money';
 
 export type ExchangeRateSource = 'ptax' | 'market' | 'cache' | 'manual' | 'default';
 export type ForeignCurrency = 'USD' | 'EUR';
@@ -473,64 +475,71 @@ export interface AccommodationFinancials {
   nights: number;
   originalTotal: number;
   dailyOriginal: number;
+  /** Custo real em R$, já com o IOF da forma de pagamento. */
   realBrlTotal: number;
   dailyBrl: number;
+  /** R$ por unidade da moeda original, IOF incluso (custo efetivo). */
   effectiveRateToBrl: number;
+  /** Alíquota de IOF aplicada (0,035 = 3,5%). */
+  iofRate: number;
+  /** Parcela do custo real que é IOF, em R$. */
+  iofBrl: number;
   isHistoricalLocked: boolean;
 }
 
 /**
  * Calcula custo real em Reais e custo por diária de uma hospedagem:
- * - Comprada em `BRL`: custo fixo em Reais sem variação cambial.
- * - Comprada em `EUR`/`USD` com `purchase_date`: congela o custo em Reais pela cotação da data da compra.
- * - Em planejamento / pagamento no check-in (sem `purchase_date`): marca a mercado pela cotação atual do dia.
+ * - Comprada em `BRL`: valor fixo em Reais, sem variação cambial.
+ * - Comprada em `EUR`/`USD` com `purchase_date`: congela a cotação da data da compra.
+ * - Em planejamento / pagamento no check-in (sem `purchase_date`): marca a mercado pela cotação de hoje.
+ * Em todos os casos soma o IOF da `payment_method` (cartão internacional, inclusive
+ * site estrangeiro cobrando em R$, paga IOF). `fx_rate_used` é a cotação pura;
+ * `amount_brl`, quando travado, já inclui o IOF.
  */
 export function computeAccommodationFinancials(
-  acc: Pick<Accommodation, 'price_total' | 'currency' | 'purchase_date' | 'fx_rate_used' | 'amount_brl' | 'check_in' | 'check_out'>,
+  acc: Pick<
+    Accommodation,
+    'price_total' | 'currency' | 'purchase_date' | 'fx_rate_used' | 'amount_brl' | 'payment_method' | 'check_in' | 'check_out'
+  >,
   rates: FxRatesMap,
 ): AccommodationFinancials {
   const nights = computeStayNights(acc.check_in, acc.check_out);
   const originalTotal = Number(acc.price_total) || 0;
-  const dailyOriginal = nights > 0 ? Number((originalTotal / nights).toFixed(2)) : originalTotal;
+  const dailyOriginal = nights > 0 ? round2(originalTotal / nights) : originalTotal;
+  const iofRate = iofRateFor(acc.payment_method);
 
+  const spotRate = acc.currency === 'BRL'
+    ? 1
+    : acc.currency === 'EUR'
+      ? (rates.EUR > 0 ? rates.EUR : DEFAULT_EUR_EXCHANGE_RATE)
+      : (rates.USD > 0 ? rates.USD : DEFAULT_EXCHANGE_RATE);
+
+  const hasPurchaseDate = Boolean(acc.purchase_date);
+  const lockedAmountBrl = hasPurchaseDate && acc.amount_brl !== undefined && acc.amount_brl !== null && acc.amount_brl > 0
+    ? Number(acc.amount_brl)
+    : null;
+  const lockedFx = hasPurchaseDate && acc.fx_rate_used !== undefined && acc.fx_rate_used !== null && acc.fx_rate_used > 0
+    ? Number(acc.fx_rate_used)
+    : null;
+
+  let realBrlTotal: number;
+  let isHistoricalLocked: boolean;
   if (acc.currency === 'BRL') {
-    const realBrlTotal = Number(originalTotal.toFixed(2));
-    const dailyBrl = nights > 0 ? Number((realBrlTotal / nights).toFixed(2)) : realBrlTotal;
-    return {
-      nights,
-      originalTotal,
-      dailyOriginal,
-      realBrlTotal,
-      dailyBrl,
-      effectiveRateToBrl: 1,
-      isHistoricalLocked: true,
-    };
+    realBrlTotal = round2(originalTotal * (1 + iofRate));
+    isHistoricalLocked = true;
+  } else if (lockedAmountBrl !== null) {
+    realBrlTotal = round2(lockedAmountBrl);
+    isHistoricalLocked = true;
+  } else {
+    realBrlTotal = round2(originalTotal * (lockedFx ?? spotRate) * (1 + iofRate));
+    isHistoricalLocked = lockedFx !== null;
   }
 
-  const spotRate = acc.currency === 'EUR'
-    ? (rates.EUR > 0 ? rates.EUR : DEFAULT_EUR_EXCHANGE_RATE)
-    : (rates.USD > 0 ? rates.USD : DEFAULT_EXCHANGE_RATE);
-
-  const hasLockedAmount = acc.amount_brl !== undefined && acc.amount_brl !== null && acc.amount_brl > 0 && Boolean(acc.purchase_date);
-  const hasLockedFx = Boolean(acc.purchase_date) && acc.fx_rate_used !== undefined && acc.fx_rate_used !== null && acc.fx_rate_used > 0;
-
-  let effectiveRateToBrl = spotRate;
-  let realBrlTotal = Number((originalTotal * spotRate).toFixed(2));
-  let isHistoricalLocked = false;
-
-  if (hasLockedAmount) {
-    realBrlTotal = Number(Number(acc.amount_brl).toFixed(2));
-    effectiveRateToBrl = hasLockedFx
-      ? Number(acc.fx_rate_used)
-      : (originalTotal > 0 ? Number((realBrlTotal / originalTotal).toFixed(4)) : spotRate);
-    isHistoricalLocked = true;
-  } else if (hasLockedFx) {
-    effectiveRateToBrl = Number(acc.fx_rate_used);
-    realBrlTotal = Number((originalTotal * effectiveRateToBrl).toFixed(2));
-    isHistoricalLocked = true;
-  }
-
-  const dailyBrl = nights > 0 ? Number((realBrlTotal / nights).toFixed(2)) : realBrlTotal;
+  const iofBrl = round2(realBrlTotal - realBrlTotal / (1 + iofRate));
+  const effectiveRateToBrl = originalTotal > 0
+    ? Number((realBrlTotal / originalTotal).toFixed(4))
+    : Number((spotRate * (1 + iofRate)).toFixed(4));
+  const dailyBrl = nights > 0 ? round2(realBrlTotal / nights) : realBrlTotal;
 
   return {
     nights,
@@ -539,6 +548,8 @@ export function computeAccommodationFinancials(
     realBrlTotal,
     dailyBrl,
     effectiveRateToBrl,
+    iofRate,
+    iofBrl,
     isHistoricalLocked,
   };
 }

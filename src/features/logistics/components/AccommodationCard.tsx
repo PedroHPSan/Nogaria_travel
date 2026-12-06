@@ -113,6 +113,7 @@ export const AccommodationCard: React.FC<AccommodationCardProps> = ({
                 : financials.isHistoricalLocked && a.purchase_date
                   ? `Compra ${formatBrDateShort(a.purchase_date)} • R$ ${financials.effectiveRateToBrl.toFixed(2)}`
                   : `Cotação hoje • R$ ${financials.effectiveRateToBrl.toFixed(2)}`}
+              {financials.iofBrl > 0 && ` • c/ IOF ${(financials.iofRate * 100).toLocaleString('pt-BR')}%`}
             </span>
           </div>
         </div>

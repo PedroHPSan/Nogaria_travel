@@ -6,6 +6,9 @@ export type WhatsAppRoutingMode = 'shared_platform' | 'dedicated_waba';
 
 export type Currency = 'USD' | 'EUR' | 'BRL';
 
+/** Forma de pagamento de uma compra — decide a alíquota de IOF (ver services/iof.ts). */
+export type PaymentMethod = 'international_card' | 'debit_prepaid' | 'cash' | 'domestic_brl';
+
 export interface Profile {
   id: string;
   email: string;
@@ -123,6 +126,7 @@ export interface Accommodation {
   purchase_date?: string;
   fx_rate_used?: number;
   amount_brl?: number;
+  payment_method?: PaymentMethod;
   status: 'confirmed' | 'planning' | 'replaced' | 'cancelled';
   replacement_reason?: string;
   linked_decision_id?: string;
