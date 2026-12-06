@@ -17,6 +17,18 @@ import {
 
 const ACCOMMODATION_STATUS_OPTIONS: readonly Accommodation['status'][] = ['confirmed', 'planning', 'replaced', 'cancelled'];
 
+const CHECK_IN_TIME = '15:00';
+const CHECK_OUT_TIME = '11:00';
+
+/**
+ * O banco guarda check-in/out como `date` (aaaa-mm-dd), mas o campo é datetime-local:
+ * sem a hora o navegador mostra o campo vazio e o `required` trava o salvar.
+ */
+function toDateTimeLocal(value: string | null | undefined, defaultTime: string): string {
+  if (!value) return '';
+  return value.length === 10 ? `${value}T${defaultTime}` : value.slice(0, 16);
+}
+
 interface AccommodationModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -93,8 +105,8 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
       setChain(initialData.chain || '');
       setAddress(initialData.address || '');
       setCity(initialData.city || '');
-      setCheckIn(initialData.check_in || '');
-      setCheckOut(initialData.check_out || '');
+      setCheckIn(toDateTimeLocal(initialData.check_in, CHECK_IN_TIME));
+      setCheckOut(toDateTimeLocal(initialData.check_out, CHECK_OUT_TIME));
       setSelectedGuests(initialData.guest_ids || []);
       setRoomType(initialData.room_type || '');
       setIsBreakfastIncluded(initialData.is_breakfast_included || false);
@@ -121,8 +133,8 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
       setChain('');
       setAddress('');
       setCity(defaultCity);
-      setCheckIn(defaultCheckIn ? `${defaultCheckIn.slice(0, 10)}T15:00` : '2026-12-11T15:00');
-      setCheckOut(defaultCheckOut ? `${defaultCheckOut.slice(0, 10)}T11:00` : '2026-12-15T11:00');
+      setCheckIn(defaultCheckIn ? `${defaultCheckIn.slice(0, 10)}T${CHECK_IN_TIME}` : `2026-12-11T${CHECK_IN_TIME}`);
+      setCheckOut(defaultCheckOut ? `${defaultCheckOut.slice(0, 10)}T${CHECK_OUT_TIME}` : `2026-12-15T${CHECK_OUT_TIME}`);
       setSelectedGuests(participants.map(p => p.id));
       setRoomType('Quarto Padrão');
       setIsBreakfastIncluded(false);

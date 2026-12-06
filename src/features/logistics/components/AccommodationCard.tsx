@@ -21,6 +21,12 @@ function formatBrDateShort(isoDate: string): string {
   return m && d ? `${d}/${m}` : isoDate;
 }
 
+/** Lê a data do texto (aaaa-mm-dd): `new Date('2026-12-29')` é meia-noite UTC e vira 28/12 em UTC-3. */
+function formatBrDate(isoDate: string): string {
+  const [y, m, d] = isoDate.slice(0, 10).split('-');
+  return y && m && d ? `${d}/${m}/${y}` : isoDate;
+}
+
 export const AccommodationCard: React.FC<AccommodationCardProps> = ({
   accommodation: a,
   rates,
@@ -81,11 +87,11 @@ export const AccommodationCard: React.FC<AccommodationCardProps> = ({
       <div className="grid grid-cols-2 gap-2 text-xs">
         <div className="p-2.5 rounded-lg bg-ink-900/60 border border-ink-800/80">
           <div className="text-ink-400 text-[10px]">Check-in</div>
-          <div className="font-bold text-ink-100">{new Date(a.check_in).toLocaleDateString('pt-BR')}</div>
+          <div className="font-bold text-ink-100">{formatBrDate(a.check_in)}</div>
         </div>
         <div className="p-2.5 rounded-lg bg-ink-900/60 border border-ink-800/80">
           <div className="text-ink-400 text-[10px]">Check-out</div>
-          <div className="font-bold text-ink-100">{new Date(a.check_out).toLocaleDateString('pt-BR')}</div>
+          <div className="font-bold text-ink-100">{formatBrDate(a.check_out)}</div>
         </div>
       </div>
 
