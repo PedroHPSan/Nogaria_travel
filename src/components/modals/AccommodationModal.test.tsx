@@ -132,6 +132,43 @@ describe('AccommodationModal — BRL vs EUR com cotação na data da compra', ()
     expect(onSave.mock.calls[0][0]).toMatchObject({ fx_rate_used: 6, amount_brl: 6210, payment_method: 'international_card' });
   });
 
+  it('hospedagem gravada só com a data (coluna date) abre com hora padrão e salva', () => {
+    const onSave = vi.fn();
+    const { container } = render(
+      <AccommodationModal
+        isOpen={true}
+        onClose={vi.fn()}
+        onSave={onSave}
+        participants={PARTICIPANTS}
+        tripId="trip-eu-1"
+        spotRates={{ USD: 5.5, EUR: 6.45 }}
+        initialData={{
+          id: 'acc-2',
+          trip_id: 'trip-eu-1',
+          name: 'Ibis Madrid',
+          address: '',
+          city: 'Madrid',
+          check_in: '2026-12-29',
+          check_out: '2026-12-31',
+          guest_ids: ['p-1'],
+          price_total: 1713.69,
+          is_breakfast_included: false,
+          currency: 'EUR',
+          payment_method: 'international_card',
+          status: 'confirmed',
+        }}
+      />,
+    );
+
+    const [checkIn, checkOut] = container.querySelectorAll<HTMLInputElement>('input[type="datetime-local"]');
+    expect(checkIn.value).toBe('2026-12-29T15:00');
+    expect(checkOut.value).toBe('2026-12-31T11:00');
+
+    fireEvent.click(screen.getByRole('button', { name: /Salvar Hospedagem/i }));
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave.mock.calls[0][0]).toMatchObject({ check_in: '2026-12-29T15:00', check_out: '2026-12-31T11:00' });
+  });
+
   it('busca cotação histórica do Euro na data da compra e trava custo real e diária em R$', async () => {
     const onSave = vi.fn();
     const lookupHistoricalRate = vi.fn().mockResolvedValue({
