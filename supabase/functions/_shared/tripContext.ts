@@ -2,6 +2,7 @@
 // A parte pura (buildSystemPrompt) é independente de I/O para ser testável.
 
 import type { SupabaseClient } from 'jsr:@supabase/supabase-js@2';
+import { airportTimeZone } from './voucherExtract.ts';
 
 export interface ParticipantRow {
   id: string;
@@ -32,6 +33,7 @@ export interface TripContext {
   todayItems: Record<string, unknown>[];
   tasksDueSoon: Record<string, unknown>[];
   nextFlight: Record<string, unknown> | null;
+  upcomingFlights?: Record<string, unknown>[];
 }
 
 /**
@@ -41,7 +43,7 @@ export interface TripContext {
  */
 export const ITINERARY_COLUMNS =
   'id, date, time_start, time_end, title, category, city, park, notes, min_height_cm, ' +
-  'reminder_minutes_before, recommended_arrival_min_before, external_entity_id, estimated_cost, currency, lat, lng';
+  'reminder_minutes_before, recommended_arrival_min_before, external_entity_id, estimated_cost, currency, lat, lng, participant_ids';
 
 /** Data local (YYYY-MM-DD) no fuso informado. */
 export function localDateIso(now: Date, timeZone: string): string {
@@ -104,8 +106,19 @@ export async function fetchTripContext(
   const trip = await resolveActiveTrip(supabase, tenantId, dateIso);
 
   if (!trip) {
-    return { tenantId, trip: null, participants: [], todayItems: [], tasksDueSoon: [], nextFlight: null };
+    return {
+      tenantId,
+      trip: null,
+      participants: [],
+      todayItems: [],
+      tasksDueSoon: [],
+      nextFlight: null,
+      upcomingFlights: [],
+    };
   }
+
+  const nowIso = new Date().toISOString();
+  const horizonIso = new Date(Date.now() + 36 * 3600 * 1000).toISOString();
 
   const [participantsRes, itemsRes, tasksRes, flightsRes] = await Promise.all([
     supabase
@@ -122,30 +135,73 @@ export async function fetchTripContext(
       .order('time_start', { ascending: true }),
     supabase
       .from('tasks')
-      .select('id, title, due_date, priority, status')
+      .select('id, title, due_date, priority, status, assigned_to_id')
       .eq('trip_id', trip.id)
       .in('status', ['pending', 'in_progress'])
       .lte('due_date', addDaysIso(dateIso, 2))
       .order('due_date', { ascending: true }),
     supabase
       .from('flights')
-      .select('airline, flight_number, origin_airport, destination_airport, departure_time, arrival_time, booking_code')
+      .select('id, airline, flight_number, origin_airport, destination_airport, departure_time, arrival_time, booking_code, passenger_ids, terminal')
       .eq('trip_id', trip.id)
       .in('status', ['booked', 'confirmed'])
-      .gte('departure_time', new Date().toISOString())
-      .lte('departure_time', new Date(Date.now() + 24 * 3600 * 1000).toISOString())
+      .gte('departure_time', nowIso)
+      .lte('departure_time', horizonIso)
       .order('departure_time', { ascending: true })
-      .limit(1),
+      .limit(10),
   ]);
 
+  const upcomingFlights = flightsRes.data ?? [];
   return {
     tenantId,
     trip,
     participants: (participantsRes.data ?? []) as ParticipantRow[],
     todayItems: itemsRes.data ?? [],
     tasksDueSoon: tasksRes.data ?? [],
-    nextFlight: (flightsRes.data ?? [])[0] ?? null,
+    nextFlight: upcomingFlights[0] ?? null,
+    upcomingFlights,
   };
+}
+
+/** Resolve nomes (apelido ou nome completo) a partir de um array de IDs de participantes. */
+export function resolveParticipantNames(
+  ids: unknown,
+  participants: Pick<ParticipantRow, 'id' | 'full_name' | 'nickname'>[],
+): string[] {
+  if (!Array.isArray(ids) || ids.length === 0) return [];
+  const byId = new Map(participants.map(p => [p.id, p.nickname ?? p.full_name]));
+  return ids
+    .filter((id): id is string => typeof id === 'string')
+    .map(id => byId.get(id))
+    .filter((name): name is string => Boolean(name));
+}
+
+/** Mantém atividades sem lista restrita (grupo todo) ou que incluam o participante. */
+export function filterItemsForParticipant<T extends { participant_ids?: unknown }>(
+  items: T[],
+  participantId: string,
+): T[] {
+  return items.filter(
+    item => !Array.isArray(item.participant_ids) || item.participant_ids.length === 0 || item.participant_ids.includes(participantId),
+  );
+}
+
+/** Mantém voos sem lista de passageiros (grupo todo) ou que incluam o participante. */
+export function filterFlightsForParticipant<T extends { passenger_ids?: unknown }>(
+  flights: T[],
+  participantId: string,
+): T[] {
+  return flights.filter(
+    flight => !Array.isArray(flight.passenger_ids) || flight.passenger_ids.length === 0 || flight.passenger_ids.includes(participantId),
+  );
+}
+
+/** Mantém tarefas sem responsável definido (grupo todo) ou atribuídas ao participante. */
+export function filterTasksForParticipant<T extends { assigned_to_id?: unknown }>(
+  tasks: T[],
+  participantId: string,
+): T[] {
+  return tasks.filter(task => !task.assigned_to_id || task.assigned_to_id === participantId);
 }
 
 export function addDaysIso(dateIso: string, days: number): string {
@@ -243,7 +299,9 @@ const STATIC_PROMPT = [
   'Sempre responda em português (pt-BR) usando formatação do WhatsApp (*negrito*, _itálico_).',
   'Seja BREVE: WhatsApp não é chat de app. Vá direto à resposta, sem repetir a pergunta, sem listar tudo que sabe sobre o assunto, sem "aviso legal" que ninguém pediu. Prefira 1-3 frases; use lista só quando a pergunta pedir uma lista, e mesmo assim só os itens relevantes (não a viagem inteira porque perguntaram do dia). Detalhe além do necessário só se a família pedir mais informação.',
   'Regras essenciais:',
-  '- O bloco "CONTEXTO DE HOJE" abaixo já traz o roteiro do dia, as tarefas próximas e o voo iminente. Responda direto a partir dele, SEM chamar ferramenta. Use get_itinerary/get_tasks/get_flight_info apenas para outras datas, outros status ou detalhes que não estejam ali.',
+  '- O bloco "CONTEXTO DE HOJE" abaixo já traz o roteiro do dia, as tarefas próximas e os voos iminentes. Responda direto a partir dele, SEM chamar ferramenta. Use get_itinerary/get_tasks/get_flight_info apenas para outras datas, outros status ou detalhes que não estejam ali.',
+  '- Para hotéis, hospedagens, endereços, datas de check-in/check-out e códigos de confirmação, use get_accommodation_info.',
+  '- Quando o contexto informar "Quem está conversando com você agora", perguntas na 1ª pessoa ("meu voo", "minha programação", "meu hotel", "minhas tarefas") devem filtrar/priorizar os itens que pertencem a essa pessoa.',
   '- Para atrações com altura mínima, alerte quando um participante menor não atingir a altura exigida e sugira com gentileza o Rider Switch/Child Swap.',
   '- Use as ferramentas disponíveis para consultar ou alterar dados reais do roteiro e das tarefas. Nunca invente horários, preços ou reservas.',
   '- Sempre que alguém compartilhar uma ideia de negócio ou de viagem (mesmo de forma espontânea, sem pedir explicitamente), salve com save_trip_idea e confirme com uma frase curta e animada. Use list_trip_ideas se perguntarem o que já foi registrado.',
@@ -258,11 +316,11 @@ const STATIC_PROMPT = [
   '- Outros membros da família também conversam com você em conversas separadas; o que vale para todos está no banco, não no histórico desta conversa.',
   '- Quando a família manda foto/PDF de confirmação de voo ou hotel, o bot já lê o documento e mostra um resumo pedindo confirmação. Se a mensagem seguinte confirmar ("sim", "pode gravar", "isso mesmo"), chame create_flight_from_document ou create_accommodation_from_document com confirm=true (o resumo diz qual dos dois). Se disserem que algo está errado, não grave: peça uma foto mais nítida ou sugira ajustar no app.',
   '- Se a pergunta não for sobre a viagem, responda brevemente e redirecione de forma leve para o assunto da viagem.',
-  '- Para "quem deve pra quem", "quanto eu devo", "acerto de contas": use get_balances e responda com as transferências sugeridas em R$ (o valor em US$ só se pedirem). Para lista de compras e saldo de gift cards, use get_purchase_status. Para orçamento, total pago/pendente e gastos por categoria, use get_budget_summary.',
+  '- Para "quem deve pra quem", "quanto eu devo", "acerto de contas": use get_balances e responda com as transferências sugeridas em R$ e na moeda base da viagem apenas se pedirem. Para lista de compras e saldo de gift cards, use get_purchase_status. Para orçamento, total pago/pendente e gastos por categoria, use get_budget_summary.',
   '- Para clima, eventos, horário de funcionamento ou qualquer coisa que não esteja nos dados da viagem, use web_search e resuma em 1-2 frases com a fonte se for relevante — nunca invente esse tipo de informação.',
 ].join('\n');
 
-function preloadedItineraryLines(items: Record<string, unknown>[]): string[] {
+function preloadedItineraryLines(items: Record<string, unknown>[], participants: ParticipantRow[]): string[] {
   if (items.length === 0) return ['Roteiro de hoje: nenhuma atividade cadastrada (dia livre).'];
 
   const shown = items.slice(0, MAX_PRELOADED_ITEMS);
@@ -272,12 +330,58 @@ function preloadedItineraryLines(items: Record<string, unknown>[]): string[] {
     const end = item.time_end ? `-${String(item.time_end).slice(0, 5)}` : '';
     const place = (item.park as string | null) ?? (item.city as string | null) ?? '';
     const height = item.min_height_cm ? ` [altura mín. ${item.min_height_cm}cm]` : '';
-    lines.push(`- ${start}${end} ${String(item.title)}${place ? ` (${place})` : ''}${height}`);
+    const names = resolveParticipantNames(item.participant_ids, participants);
+    const who = names.length > 0 && names.length < participants.length ? ` [${names.join(', ')}]` : '';
+    lines.push(`- ${start}${end} ${String(item.title)}${place ? ` (${place})` : ''}${height}${who}`);
   }
   if (items.length > shown.length) {
     lines.push(`- ... e mais ${items.length - shown.length} atividades (use get_itinerary para a lista completa).`);
   }
   return lines;
+}
+
+function preloadedTaskLines(tasks: Record<string, unknown>[], participants: ParticipantRow[]): string[] {
+  if (tasks.length === 0) return ['Tarefas vencendo em até 48h: nenhuma.'];
+  const lines = ['Tarefas vencendo em até 48h:'];
+  for (const task of tasks) {
+    const assignee =
+      typeof task.assigned_to_id === 'string'
+        ? resolveParticipantNames([task.assigned_to_id], participants)[0]
+        : undefined;
+    const who = assignee ? ` [para: ${assignee}]` : '';
+    lines.push(`- ${String(task.title)} (até ${String(task.due_date ?? 'sem prazo')}, ${String(task.priority)})${who}`);
+  }
+  return lines;
+}
+
+function formatPromptFlightLine(
+  flight: Record<string, unknown>,
+  participants: ParticipantRow[],
+  timeZone: string,
+): string {
+  const origin = String(flight.origin_airport ?? '');
+  const dest = String(flight.destination_airport ?? '');
+  const depTz = airportTimeZone(origin, timeZone);
+  const arrTz = airportTimeZone(dest, timeZone);
+  const depIso = String(flight.departure_time);
+  const depLocal = formatLocalTime(depIso, depTz);
+  const depStr =
+    depTz === timeZone
+      ? `${depLocal} (local ${origin})`
+      : `${depLocal} (local ${origin} / ${formatLocalTime(depIso, timeZone)} ${timeZone})`;
+  const arrStr = flight.arrival_time
+    ? `, chegada ${formatLocalTime(String(flight.arrival_time), arrTz)} (local ${dest})`
+    : '';
+  const terminal = flight.terminal ? `, terminal ${String(flight.terminal)}` : '';
+  const pax = resolveParticipantNames(flight.passenger_ids, participants);
+  const who = pax.length > 0 && pax.length < participants.length ? ` [passageiros: ${pax.join(', ')}]` : '';
+  return `- ${String(flight.airline)} ${String(flight.flight_number)}, ${origin} → ${dest}, saída ${depStr}${arrStr}${terminal}, localizador ${String(flight.booking_code)}${who}`;
+}
+
+function preloadedFlightLines(ctx: TripContext, timeZone: string): string[] {
+  const flights = ctx.upcomingFlights ?? (ctx.nextFlight ? [ctx.nextFlight] : []);
+  if (flights.length === 0) return ['Voos nas próximas 36h: nenhum.'];
+  return ['Voos nas próximas 36h:', ...flights.map(f => formatPromptFlightLine(f, ctx.participants, timeZone))];
 }
 
 /**
@@ -297,7 +401,13 @@ function localWeekdayAndTime(now: Date, timeZone: string): { weekday: string; ti
 }
 
 /** System prompt do bot: prefixo estático + contexto do dia já resolvido. */
-export function buildSystemPrompt(ctx: TripContext, dateIso: string, timeZone: string, now: Date): string {
+export function buildSystemPrompt(
+  ctx: TripContext,
+  dateIso: string,
+  timeZone: string,
+  now: Date,
+  sender?: ParticipantRow | null,
+): string {
   const trip = ctx.trip;
   const roster = ctx.participants
     .map(p => `${p.nickname ?? p.full_name}${p.height_cm ? ` (${p.height_cm}cm)` : ''}${p.is_minor ? ' [menor]' : ''}`)
@@ -314,24 +424,16 @@ export function buildSystemPrompt(ctx: TripContext, dateIso: string, timeZone: s
     `Membros do grupo (A Família): ${roster || 'não cadastrados'}.`,
   ];
 
-  if (trip) {
-    dynamic.push(...preloadedItineraryLines(ctx.todayItems));
-
-    if (ctx.tasksDueSoon.length > 0) {
-      dynamic.push('Tarefas vencendo em até 48h:');
-      for (const task of ctx.tasksDueSoon) {
-        dynamic.push(`- ${String(task.title)} (até ${String(task.due_date ?? 'sem prazo')}, ${String(task.priority)})`);
-      }
-    } else {
-      dynamic.push('Tarefas vencendo em até 48h: nenhuma.');
-    }
-
-    const flight = ctx.nextFlight;
+  if (sender) {
     dynamic.push(
-      flight
-        ? `Voo nas próximas 24h: ${String(flight.airline)} ${String(flight.flight_number)}, ${String(flight.origin_airport)} → ${String(flight.destination_airport)}, saída ${formatLocalTime(String(flight.departure_time), timeZone)}${flight.arrival_time ? `, chegada ${formatLocalTime(String(flight.arrival_time), timeZone)}` : ''} (horário local, fuso ${timeZone}), localizador ${String(flight.booking_code)}.`
-        : 'Voo nas próximas 24h: nenhum.',
+      `Quem está conversando com você agora: ${sender.nickname ?? sender.full_name}. Priorize os voos, atividades, hospedagens e tarefas atribuídos a essa pessoa quando ela perguntar na 1ª pessoa.`,
     );
+  }
+
+  if (trip) {
+    dynamic.push(...preloadedItineraryLines(ctx.todayItems, ctx.participants));
+    dynamic.push(...preloadedTaskLines(ctx.tasksDueSoon, ctx.participants));
+    dynamic.push(...preloadedFlightLines(ctx, timeZone));
   }
 
   return `${STATIC_PROMPT}\n${dynamic.join('\n')}`;

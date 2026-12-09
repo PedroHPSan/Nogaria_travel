@@ -1,6 +1,8 @@
 // Formatação de mensagens WhatsApp para o bot de viagem.
 // Módulo puro (sem I/O, sem dependências Deno) para ser testável com vitest.
 
+import { airportTimeZone } from './voucherExtract.ts';
+
 export interface DigestItineraryItem {
   date: string;
   time_start: string;
@@ -25,6 +27,8 @@ export interface DigestFlight {
   origin_airport: string;
   destination_airport: string;
   departure_time: string;
+  arrival_time?: string | null;
+  terminal?: string | null;
   booking_code: string;
 }
 
@@ -134,6 +138,71 @@ function formatItemLine(item: DigestItineraryItem, child: DigestChild | null): s
   return line;
 }
 
+function formatFlightTimestamp(isoUtc: string, timeZone: string): string {
+  return new Date(isoUtc).toLocaleString('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+    timeZone,
+  });
+}
+
+/** Formata a partida do voo no horário local do aeroporto de origem e, se diferente, também no fuso da viagem. */
+export function formatFlightDeparture(
+  flight: Pick<DigestFlight, 'origin_airport' | 'departure_time'>,
+  tripTimezone: string,
+): string {
+  const depTz = airportTimeZone(flight.origin_airport, tripTimezone);
+  const depLocal = formatFlightTimestamp(flight.departure_time, depTz);
+  if (depTz === tripTimezone) {
+    return `${depLocal} (horário local de ${flight.origin_airport})`;
+  }
+  const depTrip = formatFlightTimestamp(flight.departure_time, tripTimezone);
+  return `${depLocal} (horário local de ${flight.origin_airport} • ${depTrip} no fuso da viagem)`;
+}
+
+function formatDigestFlightsSection(flights: DigestFlight[], timezone: string): string[] {
+  if (flights.length === 0) return [];
+  const header = flights.length > 1 ? '🚨 *Atenção aos nossos voos!* ✈️' : '🚨 *Atenção ao nosso voo!* ✈️';
+  const lines = ['', header];
+  for (const flight of flights) {
+    const dep = formatFlightDeparture(flight, timezone);
+    const terminal = flight.terminal ? ` (Terminal ${flight.terminal})` : '';
+    lines.push(
+      `Vamos voar com a ${flight.airline} (${flight.flight_number}) saindo de ${flight.origin_airport}${terminal} → ${flight.destination_airport} em ${dep}. Nosso localizador é *${flight.booking_code}*!`,
+    );
+  }
+  return lines;
+}
+
+function formatDigestItemsSection(items: DigestItineraryItem[], child: DigestChild | null, isTomorrow: boolean): string[] {
+  if (items.length === 0) {
+    return [
+      isTomorrow
+        ? 'Amanhã não temos programação oficial. Dia livre! 🏖️🍹'
+        : 'Hoje não temos programação oficial. Aproveitem o dia livre! 🏖️🍹',
+    ];
+  }
+  const lines = [isTomorrow ? '🎢 *Programação de amanhã:*' : '🎢 *Nossa programação de hoje:*'];
+  for (const item of items) {
+    lines.push(formatItemLine(item, child));
+    if (item.notes) lines.push(`   💡 _${item.notes}_`);
+  }
+  return lines;
+}
+
+function formatDigestTasksSection(tasksDueSoon: DigestTask[]): string[] {
+  if (tasksDueSoon.length === 0) return [];
+  const lines = ['', '✅ *Só um lembrete rápido:*'];
+  for (const task of tasksDueSoon) {
+    const due = task.due_date ? `(até ${formatDatePtBr(task.due_date).split(',')[1].trim()})` : '';
+    lines.push(`👉 ${task.title} ${due}`);
+  }
+  return lines;
+}
+
 /**
  * Monta a mensagem da lista diária de atividades + lembretes importantes,
  * em texto formatado para WhatsApp (*negrito*).
@@ -144,7 +213,9 @@ export function formatDailyDigest(input: {
   items: DigestItineraryItem[];
   tasksDueSoon: DigestTask[];
   nextFlight: DigestFlight | null;
+  upcomingFlights?: DigestFlight[];
   child: DigestChild | null;
+  recipientName?: string | null;
   /** Fuso do tenant (whatsapp_configs.timezone) — usado para converter o horário do voo, que chega em UTC do banco. */
   timezone: string;
   /** 'today' (digest da manhã) ou 'tomorrow' (prévia da noite) — só muda o texto de abertura; dateIso já vem no dia certo. */
@@ -156,74 +227,25 @@ export function formatDailyDigest(input: {
   /** Tempo estimado da hospedagem até a primeira atividade do dia (Google Routes); ausente/null não aparece. */
   firstActivityTransit?: DigestFirstLegTransit | null;
 }): string {
-  const {
-    tripTitle,
-    dateIso,
-    items,
-    tasksDueSoon,
-    nextFlight,
-    child,
-    timezone,
-    mode = 'today',
-    weather,
-    parkStatus,
-    firstActivityTransit,
-  } = input;
-  const isTomorrow = mode === 'tomorrow';
-
-  const lines: string[] = [];
-  lines.push(
+  const isTomorrow = (input.mode ?? 'today') === 'tomorrow';
+  const who = input.recipientName?.trim() || 'Família';
+  const lines: string[] = [
     isTomorrow
-      ? `🌙 *Boa noite, Família!* Um gostinho do que vem por aí amanhã:`
-      : `☀️ *Bom dia, Família!* Hoje é dia de aventura!`,
-  );
-  lines.push(`📅 *${formatDatePtBr(dateIso)}* — ${tripTitle}`);
-  if (weather) lines.push(formatWeatherLine(weather));
-  if (parkStatus) {
-    const line = formatParkStatusLine(parkStatus);
-    if (line) lines.push(line);
-  }
-  const transitLine = formatFirstActivityTransitLine(firstActivityTransit);
+      ? `🌙 *Boa noite, ${who}!* Um gostinho do que vem por aí amanhã:`
+      : `☀️ *Bom dia, ${who}!* Hoje é dia de aventura!`,
+    `📅 *${formatDatePtBr(input.dateIso)}* — ${input.tripTitle}`,
+  ];
+  if (input.weather) lines.push(formatWeatherLine(input.weather));
+  const parkLine = input.parkStatus ? formatParkStatusLine(input.parkStatus) : null;
+  if (parkLine) lines.push(parkLine);
+  const transitLine = formatFirstActivityTransitLine(input.firstActivityTransit);
   if (transitLine) lines.push(transitLine);
   lines.push('');
 
-  if (items.length === 0) {
-    lines.push(
-      isTomorrow
-        ? 'Amanhã não temos programação oficial. Dia livre! 🏖️🍹'
-        : 'Hoje não temos programação oficial. Aproveitem o dia livre! 🏖️🍹',
-    );
-  } else {
-    lines.push(isTomorrow ? '🎢 *Programação de amanhã:*' : '🎢 *Nossa programação de hoje:*');
-    for (const item of items) {
-      lines.push(formatItemLine(item, child));
-      if (item.notes) lines.push(`   💡 _${item.notes}_`);
-    }
-  }
-
-  if (nextFlight) {
-    lines.push('');
-    lines.push('🚨 *Atenção ao nosso voo!* ✈️');
-    const dep = new Date(nextFlight.departure_time).toLocaleString('pt-BR', {
-      day: '2-digit',
-      month: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      timeZone: timezone,
-    });
-    lines.push(
-      `Vamos voar com a ${nextFlight.airline} (${nextFlight.flight_number}) saindo de ${nextFlight.origin_airport} às ${dep}. Nosso localizador é *${nextFlight.booking_code}*!`,
-    );
-  }
-
-  if (tasksDueSoon.length > 0) {
-    lines.push('');
-    lines.push('✅ *Só um lembrete rápido:*');
-    for (const task of tasksDueSoon) {
-      const due = task.due_date ? `(até ${formatDatePtBr(task.due_date).split(',')[1].trim()})` : '';
-      lines.push(`👉 ${task.title} ${due}`);
-    }
-  }
+  const flightsToShow = input.upcomingFlights ?? (input.nextFlight ? [input.nextFlight] : []);
+  lines.push(...formatDigestItemsSection(input.items, input.child, isTomorrow));
+  lines.push(...formatDigestFlightsSection(flightsToShow, input.timezone));
+  lines.push(...formatDigestTasksSection(input.tasksDueSoon));
 
   return lines.join('\n');
 }
@@ -300,21 +322,53 @@ export function formatItineraryCheckin(items: CheckinItem[]): string {
   return lines.join('\n');
 }
 
+/** Aviso pré-embarque de voo com horário local do aeroporto de origem. */
+export function formatFlightBoardingReminder(input: {
+  flight: DigestFlight;
+  minutesUntil: number;
+  recipientName?: string | null;
+  tripTimezone: string;
+}): string {
+  const rounded = Math.max(5, Math.round(input.minutesUntil / 5) * 5);
+  const who = input.recipientName?.trim();
+  const terminal = input.flight.terminal ? ` • Terminal ${input.flight.terminal}` : '';
+  const dep = formatFlightDeparture(input.flight, input.tripTimezone);
+
+  const lines = [
+    `✈️ *Embarque em ~${formatLeadTime(rounded)}!*${who ? ` (${who})` : ''}`,
+    `*${input.flight.airline} ${input.flight.flight_number}* (${input.flight.origin_airport} → ${input.flight.destination_airport}${terminal})`,
+    `🕒 Saída: ${dep}`,
+    `🔖 Localizador: *${input.flight.booking_code}*`,
+  ];
+  return lines.join('\n');
+}
+
+const BUDGET_CURRENCY_META: Record<'USD' | 'EUR' | 'BRL', { symbol: string; example: string }> = {
+  USD: { symbol: 'US$', example: 'gastei 45 dólares no almoço' },
+  EUR: { symbol: '€', example: 'gastei 45 euros no almoço' },
+  BRL: { symbol: 'R$', example: 'gastei 120 reais no almoço' },
+};
+
 /**
  * Checkin diário de orçamento — só para quem tem can_manage_budget, enviado
- * junto do digest matinal (mesmo horário, mensagem separada). `estimatedUsd`
- * é a soma de itinerary_items.estimated_cost do dia, já convertida para USD.
+ * junto do digest matinal (mesmo horário, mensagem separada). `estimatedAmount`
+ * é a soma de itinerary_items.estimated_cost do dia, já convertida para `currencyBase`.
  */
-export function formatBudgetCheckinMessage(dateIso: string, estimatedUsd: number): string {
+export function formatBudgetCheckinMessage(
+  dateIso: string,
+  estimatedAmount: number,
+  currencyBase: 'USD' | 'EUR' | 'BRL' = 'USD',
+): string {
   const dateLabel = formatDatePtBr(dateIso);
+  const meta = BUDGET_CURRENCY_META[currencyBase] ?? BUDGET_CURRENCY_META.USD;
   const lines = [`💰 *Controle de orçamento — ${dateLabel}*`];
   lines.push(
-    estimatedUsd > 0
-      ? `Custo estimado do roteiro de hoje: *US$ ${estimatedUsd.toFixed(2)}* (soma dos itens com valor estimado cadastrado).`
+    estimatedAmount > 0
+      ? `Custo estimado do roteiro de hoje: *${meta.symbol} ${estimatedAmount.toFixed(2)}* (soma dos itens com valor estimado cadastrado).`
       : 'Nenhum item do roteiro de hoje tem custo estimado cadastrado.',
   );
   lines.push('');
-  lines.push('Quanto vocês gastaram de fato? Me conta que eu já registro (ex: "gastei 45 dólares no almoço").');
+  lines.push(`Quanto vocês gastaram de fato? Me conta que eu já registro (ex: "${meta.example}").`);
   return lines.join('\n');
 }
 

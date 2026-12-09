@@ -36,6 +36,7 @@ const WEB_TOOL_NAMES = new Set([
   'get_itinerary',
   'get_tasks',
   'get_flight_info',
+  'get_accommodation_info',
   'mark_itinerary_item_done',
   'complete_task',
   'web_search',
@@ -238,6 +239,7 @@ Deno.serve(async request => {
         googleMapsApiKey: Deno.env.get('GOOGLE_MAPS_API_KEY') ?? null,
         geminiApiKey,
         geminiModel: resolveGeminiModel(aiConfigRes.data?.model_name),
+        tripCurrencyBase: (trip.currency_base === 'EUR' || trip.currency_base === 'BRL' ? trip.currency_base : 'USD'),
         callerRole: membership.role,
         onExtraUsage: u => {
           extraTokensIn += u.tokensIn;

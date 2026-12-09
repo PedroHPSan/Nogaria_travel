@@ -1,6 +1,7 @@
 import type { SupabaseClient } from 'jsr:@supabase/supabase-js@2';
 import { groundedSearch } from '../gemini.ts';
-import { formatLocalTime } from '../tripContext.ts';
+import { addDaysIso, formatLocalTime, resolveParticipantNames } from '../tripContext.ts';
+import { airportTimeZone } from '../voucherExtract.ts';
 import {
   buildDirectionsUrl,
   computeLeaveBy,
@@ -37,16 +38,20 @@ async function handleGetItinerary(ctx: ToolContext, args: Record<string, unknown
   const date = optionalDate(args, 'date') ?? ctx.todayIso;
   const { data, error } = await ctx.supabase
     .from('itinerary_items')
-    .select('date, time_start, time_end, title, category, city, park, notes, min_height_cm')
+    .select('date, time_start, time_end, title, category, city, park, notes, min_height_cm, participant_ids')
     .eq('trip_id', ctx.tripId)
     .eq('date', date)
     .order('time_start', { ascending: true })
     .limit(MAX_ROWS);
   if (error) throw new Error(`Erro ao consultar roteiro: ${error.message}`);
-  const items = (data ?? []).map(item => ({
-    ...item,
-    notes: typeof item.notes === 'string' ? sanitizeUntrustedText(item.notes, 800) : item.notes,
-  }));
+  const items = (data ?? []).map(item => {
+    const { participant_ids, ...rest } = item as Record<string, unknown>;
+    return {
+      ...rest,
+      participants: resolveParticipantNames(participant_ids, ctx.participants),
+      notes: typeof rest.notes === 'string' ? sanitizeUntrustedText(rest.notes, 800) : rest.notes,
+    };
+  });
   return { date, items };
 }
 
@@ -57,14 +62,21 @@ async function handleGetTasks(ctx: ToolContext, args: Record<string, unknown>): 
   }
   let query = ctx.supabase
     .from('tasks')
-    .select('title, due_date, priority, status, category')
+    .select('title, due_date, priority, status, category, assigned_to_id')
     .eq('trip_id', ctx.tripId)
     .order('due_date', { ascending: true })
     .limit(MAX_ROWS);
   if (status) query = query.eq('status', status);
   const { data, error } = await query;
   if (error) throw new Error(`Erro ao consultar tarefas: ${error.message}`);
-  return { tasks: data ?? [] };
+  const tasks = (data ?? []).map(row => {
+    const { assigned_to_id, ...rest } = row as Record<string, unknown>;
+    const assigned = typeof assigned_to_id === 'string'
+      ? resolveParticipantNames([assigned_to_id], ctx.participants)[0] ?? null
+      : null;
+    return { ...rest, assigned_to: assigned };
+  });
+  return { tasks };
 }
 
 async function handleGetBalances(ctx: ToolContext): Promise<unknown> {
@@ -87,22 +99,90 @@ async function handleGetBalances(ctx: ToolContext): Promise<unknown> {
   };
 }
 
-async function handleGetFlightInfo(ctx: ToolContext): Promise<unknown> {
+function isRecentOrFutureFlight(row: Record<string, unknown>, cutoffMs: number): boolean {
+  const ref = typeof row.arrival_time === 'string' && row.arrival_time ? row.arrival_time : row.departure_time;
+  if (typeof ref !== 'string' || !ref) return true;
+  const ms = Date.parse(ref);
+  return Number.isNaN(ms) || ms >= cutoffMs;
+}
+
+function formatFlightRow(f: Record<string, unknown>, ctx: ToolContext): Record<string, unknown> {
+  const depTz = airportTimeZone(String(f.origin_airport ?? ''), ctx.timeZone);
+  const arrTz = airportTimeZone(String(f.destination_airport ?? ''), ctx.timeZone);
+  const passengers = resolveParticipantNames(f.passenger_ids, ctx.participants);
+  return {
+    airline: f.airline,
+    flight_number: f.flight_number,
+    origin_airport: f.origin_airport,
+    destination_airport: f.destination_airport,
+    departure_time: formatLocalTime(String(f.departure_time), depTz),
+    arrival_time: f.arrival_time ? formatLocalTime(String(f.arrival_time), arrTz) : null,
+    departure_timezone: depTz,
+    arrival_timezone: arrTz,
+    booking_code: f.booking_code,
+    status: f.status,
+    terminal: f.terminal ?? null,
+    passengers: passengers.length > 0 ? passengers : ['todos'],
+  };
+}
+
+async function handleGetFlightInfo(ctx: ToolContext, args: Record<string, unknown>): Promise<unknown> {
+  const includePast = args.include_past === true;
   const { data, error } = await ctx.supabase
     .from('flights')
-    .select('airline, flight_number, origin_airport, destination_airport, departure_time, arrival_time, booking_code, status')
+    .select('airline, flight_number, origin_airport, destination_airport, departure_time, arrival_time, booking_code, status, passenger_ids, terminal')
     .eq('trip_id', ctx.tripId)
     .order('departure_time', { ascending: true })
     .limit(MAX_FLIGHT_ROWS);
   if (error) throw new Error(`Erro ao consultar voos: ${error.message}`);
-  // departure_time/arrival_time vêm em UTC do Postgres; convertidos aqui para
-  // o fuso do tenant, senão o modelo lê os dígitos crus como se já fossem hora local.
-  const flights = (data ?? []).map(f => ({
-    ...f,
-    departure_time: formatLocalTime(f.departure_time, ctx.timeZone),
-    arrival_time: f.arrival_time ? formatLocalTime(f.arrival_time, ctx.timeZone) : null,
-  }));
+
+  const cutoffMs = new Date(`${addDaysIso(ctx.todayIso, -2)}T00:00:00Z`).getTime();
+  // departure_time/arrival_time vêm em UTC do Postgres; convertidos para o fuso
+  // do aeroporto de origem/destino, senão chegadas em outro fuso ficam erradas.
+  const flights = (data ?? [])
+    .filter(f => includePast || isRecentOrFutureFlight(f as Record<string, unknown>, cutoffMs))
+    .map(f => formatFlightRow(f as Record<string, unknown>, ctx));
   return { flights, timezone: ctx.timeZone };
+}
+
+async function handleGetAccommodationInfo(ctx: ToolContext, args: Record<string, unknown>): Promise<unknown> {
+  const date = optionalDate(args, 'date');
+  const city = optionalString(args, 'city');
+
+  let query = ctx.supabase
+    .from('accommodations')
+    .select('name, chain, city, address, check_in, check_out, check_in_time, check_out_time, confirmation_code, guest_ids, room_type, status, notes')
+    .eq('trip_id', ctx.tripId)
+    .neq('status', 'cancelled')
+    .order('check_in', { ascending: true })
+    .limit(MAX_ROWS);
+  if (date) query = query.lte('check_in', date).gte('check_out', date);
+
+  const { data, error } = await query;
+  if (error) throw new Error(`Erro ao consultar hospedagens: ${error.message}`);
+
+  const needle = city ? city.toLowerCase() : null;
+  const filtered = (data ?? []).filter(row => !needle || (typeof row.city === 'string' && row.city.toLowerCase().includes(needle)));
+
+  const accommodations = filtered.map(row => {
+    const guests = resolveParticipantNames(row.guest_ids, ctx.participants);
+    return {
+      name: row.name,
+      chain: row.chain ?? null,
+      city: row.city ?? null,
+      address: row.address ?? null,
+      check_in: row.check_in,
+      check_out: row.check_out,
+      check_in_time: row.check_in_time ?? null,
+      check_out_time: row.check_out_time ?? null,
+      confirmation_code: row.confirmation_code ?? null,
+      room_type: row.room_type ?? null,
+      status: row.status ?? null,
+      guests: guests.length > 0 ? guests : ['todos'],
+      notes: typeof row.notes === 'string' ? sanitizeUntrustedText(row.notes, 800) : null,
+    };
+  });
+  return { accommodations, count: accommodations.length };
 }
 
 async function fetchActiveAccommodation(
@@ -331,6 +411,7 @@ export const READ_TOOL_HANDLERS: Record<string, ToolHandler> = {
   get_tasks: handleGetTasks,
   get_balances: handleGetBalances,
   get_flight_info: handleGetFlightInfo,
+  get_accommodation_info: handleGetAccommodationInfo,
   get_directions: handleGetDirections,
   list_unfulfilled_activities: handleListUnfulfilledActivities,
   list_trip_ideas: handleListTripIdeas,

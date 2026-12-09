@@ -114,9 +114,33 @@ export const AIRPORT_TZ: Record<string, string> = {
   DEN: 'America/Denver', LAX: 'America/Los_Angeles', SFO: 'America/Los_Angeles', LAS: 'America/Los_Angeles',
   SEA: 'America/Los_Angeles', YYZ: 'America/Toronto', MEX: 'America/Mexico_City', CUN: 'America/Cancun',
   PTY: 'America/Panama', BOG: 'America/Bogota', LIM: 'America/Lima', SCL: 'America/Santiago',
-  EZE: 'America/Argentina/Buenos_Aires', MVD: 'America/Montevideo', LIS: 'Europe/Lisbon', MAD: 'Europe/Madrid',
-  BCN: 'Europe/Madrid', CDG: 'Europe/Paris', AMS: 'Europe/Amsterdam', FRA: 'Europe/Berlin', FCO: 'Europe/Rome',
-  LHR: 'Europe/London',
+  EZE: 'America/Argentina/Buenos_Aires', MVD: 'America/Montevideo', LIS: 'Europe/Lisbon', OPO: 'Europe/Lisbon',
+  MAD: 'Europe/Madrid', BCN: 'Europe/Madrid', ALC: 'Europe/Madrid', AGP: 'Europe/Madrid',
+  VLC: 'Europe/Madrid', SVQ: 'Europe/Madrid', BIO: 'Europe/Madrid', CDG: 'Europe/Paris',
+  ORY: 'Europe/Paris', AMS: 'Europe/Amsterdam', FRA: 'Europe/Berlin', FCO: 'Europe/Rome',
+  ROM: 'Europe/Rome', CIA: 'Europe/Rome', MXP: 'Europe/Rome', VCE: 'Europe/Rome',
+  LHR: 'Europe/London', LGW: 'Europe/London',
+};
+
+const CITY_OR_ALIAS_TZ: Record<string, string> = {
+  belem: 'America/Belem',
+  'sao paulo': 'America/Sao_Paulo',
+  campinas: 'America/Sao_Paulo',
+  'rio de janeiro': 'America/Sao_Paulo',
+  madri: 'Europe/Madrid',
+  madrid: 'Europe/Madrid',
+  barcelona: 'Europe/Madrid',
+  alicante: 'Europe/Madrid',
+  lisboa: 'Europe/Lisbon',
+  lisbon: 'Europe/Lisbon',
+  porto: 'Europe/Lisbon',
+  roma: 'Europe/Rome',
+  rome: 'Europe/Rome',
+  paris: 'Europe/Paris',
+  londres: 'Europe/London',
+  london: 'Europe/London',
+  orlando: 'America/New_York',
+  miami: 'America/New_York',
 };
 
 function tzOffsetMinutes(utcMs: number, timeZone: string): number {
@@ -139,8 +163,10 @@ export function zonedLocalToUtcIso(local: string, timeZone: string): string {
   return new Date(utc).toISOString();
 }
 
-export function airportTimeZone(iata: string, fallback: string): string {
-  return AIRPORT_TZ[iata.toUpperCase()] ?? fallback;
+export function airportTimeZone(iataOrCity: string, fallback: string): string {
+  const cleaned = iataOrCity.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().replace(/\s+/g, ' ');
+  if (!cleaned) return fallback;
+  return AIRPORT_TZ[cleaned.toUpperCase()] ?? CITY_OR_ALIAS_TZ[cleaned.toLowerCase()] ?? fallback;
 }
 
 const normalize = (s: string) =>
