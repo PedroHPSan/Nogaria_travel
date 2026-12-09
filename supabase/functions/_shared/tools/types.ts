@@ -73,6 +73,8 @@ export interface ToolContext {
    * para a API do Gemini e quebraria a busca.
    */
   geminiModel: string;
+  /** Moeda base da viagem (`trips.currency_base`, ex.: 'USD' | 'EUR' | 'BRL'). */
+  tripCurrencyBase?: 'USD' | 'EUR' | 'BRL';
   /** Papel do usuário web (ex.: 'owner' | 'editor' | 'viewer') quando aplicável. */
   callerRole?: string | null;
   /** Callback opcional para contabilizar tokens de chamadas auxiliares (ex.: web_search). */

@@ -29,13 +29,34 @@ export const TOOL_DECLARATIONS: GeminiToolDeclaration[] = [
   {
     name: 'get_balances',
     description:
-      'Acerto de contas da viagem (estilo Splitwise): quanto cada participante pagou, quanto consumiu e as transferências mínimas para zerar as dívidas, em R$ (valor congelado no dia de cada despesa) e US$. Use para "quem deve pra quem", "quanto eu devo", "fecha as contas".',
+      'Acerto de contas da viagem (estilo Splitwise): quanto cada participante pagou, quanto consumiu e as transferências mínimas para zerar as dívidas, na moeda base da viagem e em R$ (valor congelado no dia de cada despesa). Use para "quem deve pra quem", "quanto eu devo", "fecha as contas".',
     parameters: { type: 'object', properties: {} },
   },
   {
     name: 'get_flight_info',
-    description: 'Retorna os voos da viagem com horários (já no fuso local do destino, não converta), trechos e localizadores.',
-    parameters: { type: 'object', properties: {} },
+    description:
+      'Retorna os voos da viagem com horários locais (saída no fuso da origem e chegada no fuso do destino, já convertidos — não converta novamente), trechos, terminais, passageiros e localizadores. Por padrão retorna apenas voos próximos/futuros.',
+    parameters: {
+      type: 'object',
+      properties: {
+        include_past: {
+          type: 'boolean',
+          description: 'Por padrão retorna voos próximos/futuros; passe true apenas se pedirem voos passados.',
+        },
+      },
+    },
+  },
+  {
+    name: 'get_accommodation_info',
+    description:
+      'Lista as hospedagens/hotéis da viagem (nome, cidade, endereço, check-in/out, código de reserva e hóspedes). Opcionalmente filtre por data (AAAA-MM-DD) ou cidade.',
+    parameters: {
+      type: 'object',
+      properties: {
+        date: { type: 'string', description: 'Data no formato AAAA-MM-DD para filtrar hospedagem ativa nesse dia (opcional).' },
+        city: { type: 'string', description: 'Cidade para filtrar hospedagens (opcional).' },
+      },
+    },
   },
   {
     name: 'get_directions',
@@ -227,7 +248,11 @@ export const TOOL_DECLARATIONS: GeminiToolDeclaration[] = [
       properties: {
         description: { type: 'string', description: 'O que foi o gasto (ex: "Jantar no Be Our Guest").' },
         amount: { type: 'number', description: 'Valor do gasto, sempre positivo, na moeda de `currency`.' },
-        currency: { type: 'string', enum: ['USD', 'EUR', 'BRL'], description: 'Moeda do valor informado (opcional, default USD).' },
+        currency: {
+          type: 'string',
+          enum: ['USD', 'EUR', 'BRL'],
+          description: 'Moeda do valor informado (opcional; o padrão é a moeda base da viagem — USD, EUR ou BRL).',
+        },
         category: {
           type: 'string',
           enum: [...EXPENSE_CATEGORIES],

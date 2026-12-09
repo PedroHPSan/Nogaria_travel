@@ -1,18 +1,26 @@
 import { createClient, type SupabaseClient } from 'jsr:@supabase/supabase-js@2';
-import { sendTextMessage } from '../_shared/whatsappClient.ts';
+import { sendProactiveMessage } from '../_shared/whatsappClient.ts';
 import {
   fetchTripContext,
+  filterFlightsForParticipant,
+  filterItemsForParticipant,
+  filterTasksForParticipant,
   localDateIso,
   youngestWithHeight,
   addDaysIso,
   resolveDigestTriggers,
   resolveExchangeRate,
   type DigestMode,
+  type ParticipantRow,
+  type TripContext,
 } from '../_shared/tripContext.ts';
 import {
   formatDailyDigest,
   formatBudgetCheckinMessage,
   type DigestFirstLegTransit,
+  type DigestFlight,
+  type DigestParkStatus,
+  type DigestWeather,
 } from '../_shared/formatter.ts';
 import { fetchDailyWeather, weatherPointForDay } from '../_shared/weather.ts';
 import { fetchParkDayStatus } from '../_shared/parkStatus.ts';
@@ -21,7 +29,14 @@ import { computeRoute } from '../_shared/maps.ts';
 
 const CONDITIONS_ALERT_COOLDOWN_HOURS = 12;
 
-const DIGEST_LEAD_DAYS = 1;
+const DIGEST_LEAD_DAYS = 2;
+
+function proactiveTemplateConfig(): { templateName: string | null; templateLanguage: string } {
+  return {
+    templateName: Deno.env.get('META_WA_FALLBACK_TEMPLATE_NAME') ?? null,
+    templateLanguage: Deno.env.get('META_WA_FALLBACK_TEMPLATE_LANG') ?? 'pt_BR',
+  };
+}
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -207,6 +222,149 @@ export async function resolveFirstActivityTransit(
   };
 }
 
+async function fetchPredominantParkStatus(
+  supabase: SupabaseClient,
+  items: Record<string, unknown>[],
+  dateIso: string,
+): Promise<DigestParkStatus | null> {
+  const parkCounts = new Map<string, number>();
+  for (const i of items) {
+    const park = i.park as string | null;
+    if (park) parkCounts.set(park, (parkCounts.get(park) ?? 0) + 1);
+  }
+  const predominantPark = [...parkCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  if (!predominantPark) return null;
+  return fetchParkDayStatus(supabase, {
+    park: predominantPark,
+    dateIso,
+    items: items.map(i => ({
+      id: String(i.id),
+      title: String(i.title),
+      external_entity_id: (i.external_entity_id as string | null) ?? null,
+    })),
+  });
+}
+
+function mapFlightsForDigest(flights: Record<string, unknown>[]): DigestFlight[] {
+  return flights.map(f => ({
+    airline: String(f.airline),
+    flight_number: String(f.flight_number),
+    origin_airport: String(f.origin_airport),
+    destination_airport: String(f.destination_airport),
+    departure_time: String(f.departure_time),
+    arrival_time: f.arrival_time ? String(f.arrival_time) : null,
+    terminal: f.terminal ? String(f.terminal) : null,
+    booking_code: String(f.booking_code),
+  }));
+}
+
+function buildRecipientDigestText(input: {
+  ctx: TripContext;
+  recipient: ParticipantRow;
+  dateIso: string;
+  mode: DigestMode;
+  timezone: string;
+  weather: DigestWeather | null;
+  parkStatus: DigestParkStatus | null;
+  firstActivityTransit: DigestFirstLegTransit | null;
+}): string {
+  const { ctx, recipient } = input;
+  const child = youngestWithHeight(ctx.participants);
+  const rawFlights = ctx.upcomingFlights ?? (ctx.nextFlight ? [ctx.nextFlight] : []);
+  const mappedFlights = mapFlightsForDigest(filterFlightsForParticipant(rawFlights, recipient.id));
+  const items = filterItemsForParticipant(ctx.todayItems, recipient.id);
+  const tasks = filterTasksForParticipant(ctx.tasksDueSoon, recipient.id);
+
+  return formatDailyDigest({
+    tripTitle: ctx.trip!.title,
+    dateIso: input.dateIso,
+    mode: input.mode,
+    items: items.map(i => ({
+      date: String(i.date),
+      time_start: String(i.time_start ?? '').slice(0, 5),
+      time_end: i.time_end ? String(i.time_end).slice(0, 5) : null,
+      title: String(i.title),
+      category: String(i.category),
+      city: String(i.city ?? ''),
+      park: (i.park as string | null) ?? null,
+      min_height_cm: (i.min_height_cm as number | null) ?? null,
+      notes: (i.notes as string | null) ?? null,
+    })),
+    tasksDueSoon: tasks.map(t => ({
+      title: String(t.title),
+      due_date: t.due_date ? String(t.due_date) : null,
+      priority: String(t.priority),
+    })),
+    upcomingFlights: mappedFlights,
+    nextFlight: mappedFlights[0] ?? null,
+    child: child ? { nickname: child.nickname ?? child.full_name, height_cm: child.height_cm } : null,
+    recipientName: recipient.nickname ?? recipient.full_name,
+    timezone: input.timezone,
+    weather: input.weather,
+    parkStatus: input.parkStatus,
+    firstActivityTransit: input.firstActivityTransit,
+  });
+}
+
+async function deliverDigestToRecipients(
+  supabase: SupabaseClient,
+  config: { tenant_id: string; phone_number_id: string; timezone: string },
+  ctx: TripContext,
+  recipients: ParticipantRow[],
+  shared: {
+    dateIso: string;
+    mode: DigestMode;
+    weather: DigestWeather | null;
+    parkStatus: DigestParkStatus | null;
+    firstActivityTransit: DigestFirstLegTransit | null;
+  },
+  metaToken: string,
+): Promise<{ sentCount: number; failures: string[] }> {
+  let sentCount = 0;
+  const failures: string[] = [];
+  const tpl = proactiveTemplateConfig();
+
+  for (const recipient of recipients) {
+    const phone = recipient.whatsapp_phone!.replace(/\D/g, '');
+    const recipientName = recipient.nickname ?? recipient.full_name;
+    const text = buildRecipientDigestText({
+      ctx,
+      recipient,
+      dateIso: shared.dateIso,
+      mode: shared.mode,
+      timezone: config.timezone,
+      weather: shared.weather,
+      parkStatus: shared.parkStatus,
+      firstActivityTransit: shared.firstActivityTransit,
+    });
+    try {
+      const sent = await sendProactiveMessage({
+        phoneNumberId: config.phone_number_id,
+        accessToken: metaToken,
+        to: phone,
+        text,
+        recipientName,
+        ...tpl,
+      });
+      await supabase.from('whatsapp_messages').insert({
+        tenant_id: config.tenant_id,
+        wa_message_id: sent.waMessageId,
+        direction: 'outbound',
+        sender_phone: phone,
+        body: text,
+        kind: 'digest',
+      });
+      sentCount++;
+    } catch (err) {
+      // Um destinatário sem janela de 24h aberta (ou outro erro pontual) não
+      // deve travar o envio pros demais.
+      console.error(`[daily-digest] Falha ao enviar para ${phone}:`, err);
+      failures.push(phone);
+    }
+  }
+  return { sentCount, failures };
+}
+
 async function sendDigestForTrigger(
   supabase: SupabaseClient,
   config: { tenant_id: string; phone_number_id: string; timezone: string },
@@ -224,108 +382,34 @@ async function sendDigestForTrigger(
       return `${mode}:skipped:fora-da-janela (${windowStart} a ${ctx.trip.end_date})`;
     }
 
-    const child = youngestWithHeight(ctx.participants);
-    const weather = await fetchDailyWeather({
-      destination: ctx.trip.destination_main,
-      dateIso,
-      timeZone: config.timezone,
-      point: weatherPointForDay(ctx.todayItems),
-    });
-
-    // Parque predominante do dia (mais itens) — best-effort, nunca bloqueia o digest.
-    const parkCounts = new Map<string, number>();
-    for (const i of ctx.todayItems) {
-      const park = i.park as string | null;
-      if (park) parkCounts.set(park, (parkCounts.get(park) ?? 0) + 1);
-    }
-    const predominantPark = [...parkCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
-    const parkStatus = predominantPark
-      ? await fetchParkDayStatus(supabase, {
-          park: predominantPark,
-          dateIso,
-          items: ctx.todayItems.map(i => ({
-            id: String(i.id),
-            title: String(i.title),
-            external_entity_id: (i.external_entity_id as string | null) ?? null,
-          })),
-        })
-      : null;
-
-    const firstActivityTransit = await resolveFirstActivityTransit(supabase, {
-      tripId: ctx.trip.id,
-      dateIso,
-      items: ctx.todayItems,
-      googleMapsApiKey: Deno.env.get('GOOGLE_MAPS_API_KEY') ?? null,
-    });
-
-    const text = formatDailyDigest({
-      tripTitle: ctx.trip.title,
-      dateIso,
-      mode,
-      items: ctx.todayItems.map(i => ({
-        date: String(i.date),
-        time_start: String(i.time_start ?? '').slice(0, 5),
-        time_end: i.time_end ? String(i.time_end).slice(0, 5) : null,
-        title: String(i.title),
-        category: String(i.category),
-        city: String(i.city ?? ''),
-        park: (i.park as string | null) ?? null,
-        min_height_cm: (i.min_height_cm as number | null) ?? null,
-        notes: (i.notes as string | null) ?? null,
-      })),
-      tasksDueSoon: ctx.tasksDueSoon.map(t => ({
-        title: String(t.title),
-        due_date: t.due_date ? String(t.due_date) : null,
-        priority: String(t.priority),
-      })),
-      nextFlight: ctx.nextFlight
-        ? {
-            airline: String(ctx.nextFlight.airline),
-            flight_number: String(ctx.nextFlight.flight_number),
-            origin_airport: String(ctx.nextFlight.origin_airport),
-            destination_airport: String(ctx.nextFlight.destination_airport),
-            departure_time: String(ctx.nextFlight.departure_time),
-            booking_code: String(ctx.nextFlight.booking_code),
-          }
-        : null,
-      child: child ? { nickname: child.nickname ?? child.full_name, height_cm: child.height_cm } : null,
-      timezone: config.timezone,
-      weather,
-      parkStatus,
-      firstActivityTransit,
-    });
-
     const verifiedIds = await fetchVerifiedParticipantIds(supabase, ctx.trip.id);
-    const recipients = ctx.participants.filter((p: { id: string; whatsapp_phone: string | null }) => Boolean(p.whatsapp_phone) && verifiedIds.has(p.id));
+    const recipients = ctx.participants.filter(p => Boolean(p.whatsapp_phone) && verifiedIds.has(p.id));
     if (recipients.length === 0) return `${mode}:skipped:sem-telefones`;
 
-    let sentCount = 0;
-    const failures: string[] = [];
-    for (const recipient of recipients) {
-      const phone = recipient.whatsapp_phone!.replace(/\D/g, '');
-      try {
-        const sent = await sendTextMessage({
-          phoneNumberId: config.phone_number_id,
-          accessToken: metaToken,
-          to: phone,
-          text,
-        });
-        await supabase.from('whatsapp_messages').insert({
-          tenant_id: config.tenant_id,
-          wa_message_id: sent.waMessageId,
-          direction: 'outbound',
-          sender_phone: phone,
-          body: text,
-          kind: 'digest',
-        });
-        sentCount++;
-      } catch (err) {
-        // Um destinatário sem janela de 24h aberta (ou outro erro pontual) não
-        // deve travar o envio pros demais.
-        console.error(`[daily-digest] Falha ao enviar para ${phone}:`, err);
-        failures.push(phone);
-      }
-    }
+    const [weather, parkStatus, firstActivityTransit] = await Promise.all([
+      fetchDailyWeather({
+        destination: ctx.trip.destination_main,
+        dateIso,
+        timeZone: config.timezone,
+        point: weatherPointForDay(ctx.todayItems),
+      }),
+      fetchPredominantParkStatus(supabase, ctx.todayItems, dateIso),
+      resolveFirstActivityTransit(supabase, {
+        tripId: ctx.trip.id,
+        dateIso,
+        items: ctx.todayItems,
+        googleMapsApiKey: Deno.env.get('GOOGLE_MAPS_API_KEY') ?? null,
+      }),
+    ]);
+
+    const { sentCount, failures } = await deliverDigestToRecipients(
+      supabase,
+      config,
+      ctx,
+      recipients,
+      { dateIso, mode, weather, parkStatus, firstActivityTransit },
+      metaToken,
+    );
     let result = `${mode}:sent:${sentCount}${failures.length ? ` failed:${failures.join(',')}` : ''}`;
 
     // Só no digest de HOJE (não na prévia de amanhã) — o gasto de um dia só
@@ -340,6 +424,46 @@ async function sendDigestForTrigger(
     console.error(`[daily-digest] Falha no tenant ${config.tenant_id} (${mode}):`, err);
     return `${mode}:error`;
   }
+}
+
+function convertCostToBase(
+  amount: number,
+  fromCurrency: string,
+  base: 'USD' | 'EUR' | 'BRL',
+  usdRate: number,
+  eurRate: number,
+): number {
+  const src = fromCurrency === 'EUR' || fromCurrency === 'BRL' ? fromCurrency : 'USD';
+  if (src === base) return amount;
+  const brl = src === 'BRL' ? amount : src === 'EUR' ? amount * eurRate : amount * usdRate;
+  if (base === 'BRL') return brl;
+  return base === 'EUR' ? brl / eurRate : brl / usdRate;
+}
+
+async function estimateBudgetInBase(
+  supabase: SupabaseClient,
+  items: Record<string, unknown>[],
+  dateIso: string,
+  currencyBase: 'USD' | 'EUR' | 'BRL',
+): Promise<number> {
+  const costs = items
+    .map(item => ({ cost: Number(item.estimated_cost ?? 0), currency: String(item.currency ?? 'USD').toUpperCase() }))
+    .filter(c => c.cost > 0);
+  if (costs.length === 0) return 0;
+
+  const normalize = (c: string) => (c === 'EUR' || c === 'BRL' ? c : 'USD');
+  const needsUsd = costs.some(c => normalize(c.currency) !== currencyBase && (normalize(c.currency) === 'USD' || currencyBase === 'USD'));
+  const needsEur = costs.some(c => normalize(c.currency) !== currencyBase && (normalize(c.currency) === 'EUR' || currencyBase === 'EUR'));
+  const [usdRate, eurRate] = await Promise.all([
+    needsUsd ? resolveExchangeRate(supabase, dateIso, 'USD-BRL') : Promise.resolve(0),
+    needsEur ? resolveExchangeRate(supabase, dateIso, 'EUR-BRL') : Promise.resolve(0),
+  ]);
+
+  let total = 0;
+  for (const item of costs) {
+    total += convertCostToBase(item.cost, item.currency, currencyBase, usdRate, eurRate);
+  }
+  return total;
 }
 
 /**
@@ -360,20 +484,24 @@ async function sendBudgetCheckin(
   const organizers = ctx.participants.filter(p => Boolean(p.whatsapp_phone) && p.can_manage_budget && verifiedIds.has(p.id));
   if (organizers.length === 0) return null;
 
-  const exchangeRate = await resolveExchangeRate(supabase, dateIso);
-  let estimatedUsd = 0;
-  for (const item of ctx.todayItems) {
-    const cost = Number(item.estimated_cost ?? 0);
-    if (!cost) continue;
-    estimatedUsd += item.currency === 'BRL' ? cost / exchangeRate : cost;
-  }
+  const rawBase = ctx.trip?.currency_base;
+  const currencyBase: 'USD' | 'EUR' | 'BRL' = rawBase === 'EUR' || rawBase === 'BRL' ? rawBase : 'USD';
+  const estimatedInBase = await estimateBudgetInBase(supabase, ctx.todayItems, dateIso, currencyBase);
+  const text = formatBudgetCheckinMessage(dateIso, estimatedInBase, currencyBase);
+  const tpl = proactiveTemplateConfig();
 
-  const text = formatBudgetCheckinMessage(dateIso, estimatedUsd);
   let sentCount = 0;
   for (const organizer of organizers) {
     const phone = organizer.whatsapp_phone!.replace(/\D/g, '');
     try {
-      const sent = await sendTextMessage({ phoneNumberId: config.phone_number_id, accessToken: metaToken, to: phone, text });
+      const sent = await sendProactiveMessage({
+        phoneNumberId: config.phone_number_id,
+        accessToken: metaToken,
+        to: phone,
+        text,
+        recipientName: organizer.nickname ?? organizer.full_name,
+        ...tpl,
+      });
       await supabase.from('whatsapp_messages').insert({
         tenant_id: config.tenant_id,
         wa_message_id: sent.waMessageId,
@@ -465,11 +593,19 @@ async function checkConditionsAlert(
     if (alerts.length === 0) return null;
 
     const text = formatConditionsAlertMessage(alerts);
+    const tpl = proactiveTemplateConfig();
     let sentCount = 0;
     for (const organizer of organizers) {
       const phone = organizer.whatsapp_phone!.replace(/\D/g, '');
       try {
-        const sent = await sendTextMessage({ phoneNumberId: config.phone_number_id, accessToken: metaToken, to: phone, text });
+        const sent = await sendProactiveMessage({
+          phoneNumberId: config.phone_number_id,
+          accessToken: metaToken,
+          to: phone,
+          text,
+          recipientName: organizer.nickname ?? organizer.full_name,
+          ...tpl,
+        });
         await supabase.from('whatsapp_messages').insert({
           tenant_id: config.tenant_id,
           wa_message_id: sent.waMessageId,

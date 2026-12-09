@@ -129,7 +129,11 @@ interface ParsedExpenseArgs {
   paidByName: string | null;
 }
 
-function parseExpenseArgs(args: Record<string, unknown>, todayIso: string): ParsedExpenseArgs {
+function parseExpenseArgs(
+  args: Record<string, unknown>,
+  todayIso: string,
+  defaultCurrency: 'USD' | 'EUR' | 'BRL' = 'USD',
+): ParsedExpenseArgs {
   const description = requireString(args, 'description');
   const amount = requirePositiveNumber(args, 'amount');
   const currencyArg = optionalString(args, 'currency');
@@ -143,7 +147,7 @@ function parseExpenseArgs(args: Record<string, unknown>, todayIso: string): Pars
   return {
     description,
     amount,
-    currency: (currencyArg as 'USD' | 'EUR' | 'BRL' | null) ?? 'USD',
+    currency: (currencyArg as 'USD' | 'EUR' | 'BRL' | null) ?? defaultCurrency,
     category,
     date: optionalDate(args, 'date') ?? todayIso,
     paidByName: optionalString(args, 'paid_by'),
@@ -164,7 +168,7 @@ async function prepareAddExpense(ctx: ToolContext, args: Record<string, unknown>
     };
   }
 
-  const parsed = parseExpenseArgs(args, ctx.todayIso);
+  const parsed = parseExpenseArgs(args, ctx.todayIso, ctx.tripCurrencyBase ?? 'USD');
   const payer = parsed.paidByName ? findParticipant(ctx.participants, parsed.paidByName)[0] : sender;
   const usdRate = await resolveExchangeRate(ctx.supabase, ctx.todayIso, 'USD-BRL');
   const eurRate = parsed.currency === 'EUR' ? await resolveExchangeRate(ctx.supabase, ctx.todayIso, 'EUR-BRL') : usdRate;

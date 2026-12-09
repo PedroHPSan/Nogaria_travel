@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from 'jsr:@supabase/supabase-js@2';
-import { sendTextMessage } from '../_shared/whatsappClient.ts';
+import { sendProactiveMessage } from '../_shared/whatsappClient.ts';
 import {
   BROADCAST_STALE_AFTER_MINUTES,
   eligibleRecipients,
@@ -12,9 +12,24 @@ import {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
+type TenantPlanRelation = { plan: string } | { plan: string }[] | null | undefined;
+
 interface ConfigRow {
   tenant_id: string;
   phone_number_id: string | null;
+  tenants?: TenantPlanRelation;
+}
+
+function extractTenantPlan(tenants: TenantPlanRelation): string | null {
+  if (!tenants) return null;
+  return Array.isArray(tenants) ? (tenants[0]?.plan ?? null) : (tenants.plan ?? null);
+}
+
+function proactiveTemplateConfig(): { templateName: string | null; templateLanguage: string } {
+  return {
+    templateName: Deno.env.get('META_WA_FALLBACK_TEMPLATE_NAME') ?? null,
+    templateLanguage: Deno.env.get('META_WA_FALLBACK_TEMPLATE_LANG') ?? 'pt_BR',
+  };
 }
 
 /**
@@ -44,7 +59,7 @@ Deno.serve(async request => {
 
   const { data: configs, error } = await supabase
     .from('whatsapp_configs')
-    .select('tenant_id, phone_number_id')
+    .select('tenant_id, phone_number_id, tenants(plan)')
     .eq('enabled', true);
   if (error) return json({ error: `Erro ao carregar configs: ${error.message}` }, 500);
 
@@ -52,6 +67,12 @@ Deno.serve(async request => {
   const summary: Record<string, string> = {};
 
   for (const config of (configs ?? []) as ConfigRow[]) {
+    if (extractTenantPlan(config.tenants) === 'free') {
+      summary[config.tenant_id] = 'skipped:plano-free';
+      console.log(`[trip-broadcasts] ${config.tenant_id}: ${summary[config.tenant_id]}`);
+      continue;
+    }
+
     const phoneNumberId = config.phone_number_id || Deno.env.get('META_WA_PHONE_NUMBER_ID') || '';
     if (!phoneNumberId) {
       summary[config.tenant_id] = 'skipped:sem-phone-number-id';
@@ -76,6 +97,60 @@ type VerifiedBroadcastParticipant = BroadcastParticipant & {
   whatsapp_opt_in?: boolean | null;
   whatsapp_verified_at?: string | null;
 };
+
+async function deliverBroadcastRecipient(
+  supabase: SupabaseClient,
+  config: { tenant_id: string; phone_number_id: string },
+  broadcast: BroadcastRow,
+  recipient: BroadcastParticipant,
+  metaToken: string,
+): Promise<'sent' | 'duplicate' | 'failed'> {
+  const { data: claim, error: claimErr } = await supabase
+    .from('trip_broadcast_deliveries')
+    .insert({ tenant_id: config.tenant_id, broadcast_id: broadcast.id, participant_id: recipient.id })
+    .select('id')
+    .single();
+  if (claimErr) {
+    if (claimErr.code === '23505') return 'duplicate';
+    throw new Error(`Erro ao reservar entrega: ${claimErr.message}`);
+  }
+
+  const phone = recipient.whatsapp_phone!.replace(/\D/g, '');
+  const text = renderBroadcast(broadcast.body, recipient);
+  try {
+    const result = await sendProactiveMessage({
+      phoneNumberId: config.phone_number_id,
+      accessToken: metaToken,
+      to: phone,
+      text,
+      recipientName: recipient.nickname ?? recipient.full_name,
+      ...proactiveTemplateConfig(),
+    });
+    // Telemetria isolada: uma falha aqui não pode apagar a reserva de
+    // uma mensagem que de fato saiu (reenviaria na próxima execução).
+    try {
+      await supabase.from('trip_broadcast_deliveries').update({ wa_message_id: result.waMessageId }).eq('id', claim.id);
+      await supabase.from('whatsapp_messages').insert({
+        tenant_id: config.tenant_id,
+        wa_message_id: result.waMessageId,
+        direction: 'outbound',
+        sender_phone: phone,
+        body: text,
+        kind: 'broadcast',
+      });
+    } catch (logErr) {
+      console.warn('[trip-broadcasts] Envio ok, mas falhou o registro:', logErr);
+    }
+    return 'sent';
+  } catch (err) {
+    // Sem janela de 24h aberta com a Meta, texto livre não é entregue —
+    // a reserva é desfeita e a próxima execução tenta de novo enquanto a
+    // mensagem estiver na validade (a pessoa pode responder o bot nesse meio).
+    console.error(`[trip-broadcasts] Falha ao enviar para ${phone}:`, err);
+    await supabase.from('trip_broadcast_deliveries').delete().eq('id', claim.id);
+    return 'failed';
+  }
+}
 
 async function processTenant(
   supabase: SupabaseClient,
@@ -129,48 +204,10 @@ async function processTenant(
         skipped++;
         continue;
       }
-
-      const { data: claim, error: claimErr } = await supabase
-        .from('trip_broadcast_deliveries')
-        .insert({ tenant_id: config.tenant_id, broadcast_id: broadcast.id, participant_id: recipient.id })
-        .select('id')
-        .single();
-      if (claimErr) {
-        if (claimErr.code === '23505') {
-          skipped++;
-          continue;
-        }
-        throw new Error(`Erro ao reservar entrega: ${claimErr.message}`);
-      }
-
-      const phone = recipient.whatsapp_phone!.replace(/\D/g, '');
-      const text = renderBroadcast(broadcast.body, recipient);
-      try {
-        const result = await sendTextMessage({ phoneNumberId: config.phone_number_id, accessToken: metaToken, to: phone, text });
-        sent++;
-        // Telemetria isolada: uma falha aqui não pode apagar a reserva de
-        // uma mensagem que de fato saiu (reenviaria na próxima execução).
-        try {
-          await supabase.from('trip_broadcast_deliveries').update({ wa_message_id: result.waMessageId }).eq('id', claim.id);
-          await supabase.from('whatsapp_messages').insert({
-            tenant_id: config.tenant_id,
-            wa_message_id: result.waMessageId,
-            direction: 'outbound',
-            sender_phone: phone,
-            body: text,
-            kind: 'broadcast',
-          });
-        } catch (logErr) {
-          console.warn('[trip-broadcasts] Envio ok, mas falhou o registro:', logErr);
-        }
-      } catch (err) {
-        // Sem janela de 24h aberta com a Meta, texto livre não é entregue —
-        // a reserva é desfeita e a próxima execução tenta de novo enquanto a
-        // mensagem estiver na validade (a pessoa pode responder o bot nesse meio).
-        console.error(`[trip-broadcasts] Falha ao enviar para ${phone}:`, err);
-        await supabase.from('trip_broadcast_deliveries').delete().eq('id', claim.id);
-        failures.push(phone);
-      }
+      const outcome = await deliverBroadcastRecipient(supabase, config, broadcast, recipient, metaToken);
+      if (outcome === 'sent') sent++;
+      else if (outcome === 'duplicate') skipped++;
+      else failures.push(recipient.whatsapp_phone!.replace(/\D/g, ''));
     }
   }
 

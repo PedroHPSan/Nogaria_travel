@@ -1,8 +1,9 @@
 import { createClient, type SupabaseClient } from 'jsr:@supabase/supabase-js@2';
-import { sendTextMessage } from '../_shared/whatsappClient.ts';
+import { sendProactiveMessage } from '../_shared/whatsappClient.ts';
 import {
   localDateIso,
   resolveActiveTrip,
+  resolveParticipantNames,
   addDaysIso,
   type ParticipantRow,
 } from '../_shared/tripContext.ts';
@@ -18,6 +19,8 @@ import { formatItineraryCheckin } from '../_shared/formatter.ts';
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
+type TenantPlanRelation = { plan: string } | { plan: string }[] | null | undefined;
+
 interface ConfigRow {
   tenant_id: string;
   phone_number_id: string | null;
@@ -26,6 +29,19 @@ interface ConfigRow {
   checkin_cooldown_minutes: number;
   quiet_hours_start: string;
   quiet_hours_end: string;
+  tenants?: TenantPlanRelation;
+}
+
+function extractTenantPlan(tenants: TenantPlanRelation): string | null {
+  if (!tenants) return null;
+  return Array.isArray(tenants) ? (tenants[0]?.plan ?? null) : (tenants.plan ?? null);
+}
+
+function proactiveTemplateConfig(): { templateName: string | null; templateLanguage: string } {
+  return {
+    templateName: Deno.env.get('META_WA_FALLBACK_TEMPLATE_NAME') ?? null,
+    templateLanguage: Deno.env.get('META_WA_FALLBACK_TEMPLATE_LANG') ?? 'pt_BR',
+  };
 }
 
 /**
@@ -53,7 +69,7 @@ Deno.serve(async request => {
 
   const { data: configs, error } = await supabase
     .from('whatsapp_configs')
-    .select('tenant_id, phone_number_id, timezone, checkin_grace_minutes, checkin_cooldown_minutes, quiet_hours_start, quiet_hours_end')
+    .select('tenant_id, phone_number_id, timezone, checkin_grace_minutes, checkin_cooldown_minutes, quiet_hours_start, quiet_hours_end, tenants(plan)')
     .eq('enabled', true)
     .eq('checkins_enabled', true);
   if (error) return json({ error: `Erro ao carregar configs: ${error.message}` }, 500);
@@ -62,6 +78,12 @@ Deno.serve(async request => {
   const summary: Record<string, string> = {};
 
   for (const config of (configs ?? []) as ConfigRow[]) {
+    if (extractTenantPlan(config.tenants) === 'free') {
+      summary[config.tenant_id] = 'skipped:plano-free';
+      console.log(`[activity-checkins] ${config.tenant_id}: ${summary[config.tenant_id]}`);
+      continue;
+    }
+
     const phoneNumberId = config.phone_number_id || Deno.env.get('META_WA_PHONE_NUMBER_ID') || '';
     if (!phoneNumberId) {
       summary[config.tenant_id] = 'skipped:sem-phone-number-id';
@@ -109,7 +131,7 @@ async function processTenant(
   const [itemsRes, lastCheckinRes] = await Promise.all([
     supabase
       .from('itinerary_items')
-      .select('id, date, time_start, time_end, title, participant_status, status, counts_toward_completion')
+      .select('id, date, time_start, time_end, title, participant_status, status, counts_toward_completion, participant_ids')
       .eq('trip_id', trip.id)
       .in('date', [yesterdayIso, todayIso])
       .order('time_start', { ascending: true }),
@@ -126,7 +148,9 @@ async function processTenant(
 
   const rawItems = ((itemsRes.data ?? []) as (CheckinCandidate & CheckinEligibility & {
     participant_status: Record<string, string> | null;
+    participant_ids?: unknown;
   })[]).filter(isCheckinEligible);
+  const partIdsByItemId = new Map(rawItems.map(i => [i.id, i.participant_ids]));
   const itemIds = rawItems.map(i => i.id);
 
   // Itens já com uma linha em itinerary_item_outcomes (perguntados, pulados ou
@@ -164,7 +188,8 @@ async function processTenant(
     .eq('trip_id', trip.id);
   if (partErr) throw new Error(`Erro ao consultar participantes: ${partErr.message}`);
 
-  const recipients = ((participants ?? []) as VerifiedParticipantRow[]).filter(
+  const roster = (participants ?? []) as VerifiedParticipantRow[];
+  const recipients = roster.filter(
     p => Boolean(p.whatsapp_phone) && p.whatsapp_opt_in === true && Boolean(p.whatsapp_verified_at),
   );
   if (recipients.length === 0) return 'skipped:sem-telefones';
@@ -183,14 +208,27 @@ async function processTenant(
   );
   if (insertErr) throw new Error(`Erro ao registrar check-in: ${insertErr.message}`);
 
-  const text = formatItineraryCheckin(due);
+  const formattedItems = due.map(item => {
+    const names = resolveParticipantNames(partIdsByItemId.get(item.id), roster);
+    const suffix = names.length > 0 && names.length < roster.length ? ` [${names.join(', ')}]` : '';
+    return { ...item, title: `${item.title}${suffix}` };
+  });
+  const text = formatItineraryCheckin(formattedItems);
+  const tpl = proactiveTemplateConfig();
   let sentCount = 0;
   const failures: string[] = [];
 
   for (const recipient of recipients) {
     const phone = recipient.whatsapp_phone!.replace(/\D/g, '');
     try {
-      const sent = await sendTextMessage({ phoneNumberId: config.phone_number_id, accessToken: metaToken, to: phone, text });
+      const sent = await sendProactiveMessage({
+        phoneNumberId: config.phone_number_id,
+        accessToken: metaToken,
+        to: phone,
+        text,
+        recipientName: recipient.nickname ?? recipient.full_name,
+        ...tpl,
+      });
       await supabase.from('whatsapp_messages').insert({
         tenant_id: config.tenant_id,
         wa_message_id: sent.waMessageId,

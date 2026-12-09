@@ -61,6 +61,8 @@ export interface BudgetExpenseInput {
   amount_usd: number | string | null;
   amount_brl: number | string | null;
   status: string;
+  currency?: string | null;
+  amount?: number | string | null;
 }
 
 export interface BudgetParticipantInput {
@@ -77,11 +79,14 @@ export interface CategoryBudgetBreakdown {
 }
 
 export interface BudgetSummary {
+  trip_currency_base: 'USD' | 'EUR' | 'BRL';
   total_budget_usd: number;
   paid_usd: number;
   paid_brl: number;
   pending_usd: number;
   remaining_budget_usd: number;
+  paid_by_currency: Record<string, number>;
+  pending_by_currency: Record<string, number>;
   by_category: CategoryBudgetBreakdown[];
 }
 
@@ -193,40 +198,30 @@ function filterGapsByWindow(
   return result;
 }
 
-/**
- * Consolida metas de orçamento dos participantes (`budget_limit_usd`) e gastos
- * pagos/pendentes em USD e BRL, com quebra por categoria.
- */
-export function summarizeBudget(
-  expenses: BudgetExpenseInput[],
-  participants: BudgetParticipantInput[],
-  categoryFilter: string | null = null,
-): BudgetSummary {
-  const totalBudgetUsd = round2(
-    participants.reduce((sum, p) => sum + safeNum(p.budget_limit_usd), 0),
-  );
+interface CategoryAccumulator {
+  paidUsd: number;
+  paidBrl: number;
+  pendingUsd: number;
+  pendingBrl: number;
+  count: number;
+}
 
-  let allPaidUsd = 0;
-  let allPendingUsd = 0;
-  for (const e of expenses) {
-    const usd = safeNum(e.amount_usd);
-    if (e.status === 'paid' || e.status === 'reimbursed') allPaidUsd += usd;
-    else if (e.status === 'pending') allPendingUsd += usd;
-  }
+function addCurrencyTotal(bucket: Record<string, number>, expense: BudgetExpenseInput, fallbackUsd: number): void {
+  const cur = typeof expense.currency === 'string' && expense.currency ? expense.currency : 'USD';
+  const native = expense.amount !== undefined && expense.amount !== null ? safeNum(expense.amount) : fallbackUsd;
+  if (native <= 0) return;
+  bucket[cur] = round2((bucket[cur] ?? 0) + native);
+}
 
-  const filtered = categoryFilter
-    ? expenses.filter(e => e.category === categoryFilter)
-    : expenses;
-
+function accumulateExpenses(expenses: BudgetExpenseInput[]) {
   let paidUsd = 0;
   let paidBrl = 0;
   let pendingUsd = 0;
-  const categoryMap = new Map<
-    string,
-    { paidUsd: number; paidBrl: number; pendingUsd: number; pendingBrl: number; count: number }
-  >();
+  const paidByCurrency: Record<string, number> = {};
+  const pendingByCurrency: Record<string, number> = {};
+  const categoryMap = new Map<string, CategoryAccumulator>();
 
-  for (const e of filtered) {
+  for (const e of expenses) {
     const usd = safeNum(e.amount_usd);
     const brl = safeNum(e.amount_brl);
     const cat = e.category || 'other';
@@ -238,15 +233,34 @@ export function summarizeBudget(
       paidBrl += brl;
       entry.paidUsd += usd;
       entry.paidBrl += brl;
+      addCurrencyTotal(paidByCurrency, e, usd);
     } else if (e.status === 'pending') {
       pendingUsd += usd;
       entry.pendingUsd += usd;
       entry.pendingBrl += brl;
+      addCurrencyTotal(pendingByCurrency, e, usd);
     }
     categoryMap.set(cat, entry);
   }
+  return { paidUsd, paidBrl, pendingUsd, paidByCurrency, pendingByCurrency, categoryMap };
+}
 
-  const byCategory: CategoryBudgetBreakdown[] = [...categoryMap.entries()].map(([category, v]) => ({
+/**
+ * Consolida metas de orçamento dos participantes (`budget_limit_usd`) e gastos
+ * pagos/pendentes em USD, BRL e por moeda original, com quebra por categoria.
+ */
+export function summarizeBudget(
+  expenses: BudgetExpenseInput[],
+  participants: BudgetParticipantInput[],
+  categoryFilter: string | null = null,
+  tripCurrencyBase: 'USD' | 'EUR' | 'BRL' = 'USD',
+): BudgetSummary {
+  const totalBudgetUsd = round2(participants.reduce((sum, p) => sum + safeNum(p.budget_limit_usd), 0));
+  const filtered = categoryFilter ? expenses.filter(e => e.category === categoryFilter) : expenses;
+  const all = accumulateExpenses(expenses);
+  const scoped = categoryFilter ? accumulateExpenses(filtered) : all;
+
+  const byCategory: CategoryBudgetBreakdown[] = [...scoped.categoryMap.entries()].map(([category, v]) => ({
     category,
     paid_usd: round2(v.paidUsd),
     paid_brl: round2(v.paidBrl),
@@ -256,11 +270,14 @@ export function summarizeBudget(
   }));
 
   return {
+    trip_currency_base: tripCurrencyBase,
     total_budget_usd: totalBudgetUsd,
-    paid_usd: round2(paidUsd),
-    paid_brl: round2(paidBrl),
-    pending_usd: round2(pendingUsd),
-    remaining_budget_usd: totalBudgetUsd > 0 ? round2(totalBudgetUsd - allPaidUsd - allPendingUsd) : 0,
+    paid_usd: round2(scoped.paidUsd),
+    paid_brl: round2(scoped.paidBrl),
+    pending_usd: round2(scoped.pendingUsd),
+    remaining_budget_usd: totalBudgetUsd > 0 ? round2(totalBudgetUsd - all.paidUsd - all.pendingUsd) : 0,
+    paid_by_currency: scoped.paidByCurrency,
+    pending_by_currency: scoped.pendingByCurrency,
     by_category: byCategory,
   };
 }
@@ -338,7 +355,7 @@ async function handleGetBudgetSummary(ctx: ToolContext, args: Record<string, unk
   const [expensesRes, participantsRes] = await Promise.all([
     ctx.supabase
       .from('expenses')
-      .select('category, amount_usd, amount_brl, status')
+      .select('category, amount_usd, amount_brl, status, currency, amount')
       .eq('trip_id', ctx.tripId)
       .limit(500),
     ctx.supabase
@@ -355,6 +372,7 @@ async function handleGetBudgetSummary(ctx: ToolContext, args: Record<string, unk
     (expensesRes.data ?? []) as BudgetExpenseInput[],
     (participantsRes.data ?? []) as BudgetParticipantInput[],
     category,
+    ctx.tripCurrencyBase ?? 'USD',
   );
 }
 

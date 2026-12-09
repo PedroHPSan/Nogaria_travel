@@ -1,5 +1,11 @@
 import { createClient } from 'jsr:@supabase/supabase-js@2';
-import { extractIncomingMessages, processMessages, verifyWhatsappSignature } from './handlers.ts';
+import {
+  extractDeliveryStatuses,
+  extractIncomingMessages,
+  processDeliveryStatuses,
+  processMessages,
+  verifyWhatsappSignature,
+} from './handlers.ts';
 
 declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void } | undefined;
 
@@ -39,12 +45,17 @@ Deno.serve(async request => {
   const supabase = createClient(Deno.env.get('SUPABASE_URL')!, serviceKey);
 
   const messages = extractIncomingMessages(payload);
-  if (messages.length === 0) return json({ accepted: 0 });
+  const statuses = extractDeliveryStatuses(payload);
+  if (messages.length === 0 && statuses.length === 0) return json({ accepted: 0 });
 
-  const processing = processMessages(supabase, messages);
+  const processing = Promise.all([
+    messages.length > 0 ? processMessages(supabase, messages) : Promise.resolve({}),
+    statuses.length > 0 ? processDeliveryStatuses(supabase, statuses) : Promise.resolve({ processed: 0, failed: 0 }),
+  ]);
   if (typeof EdgeRuntime !== 'undefined') {
     EdgeRuntime.waitUntil(processing);
-    return json({ accepted: messages.length });
+    return json({ accepted: messages.length, statuses: statuses.length });
   }
-  return json({ accepted: messages.length, results: await processing });
+  const [results, statusResults] = await processing;
+  return json({ accepted: messages.length, statuses: statuses.length, results, statusResults });
 });

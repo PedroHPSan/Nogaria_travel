@@ -12,7 +12,7 @@ import {
 import { evaluateUserMessageSecurity, sanitizeUntrustedText } from '../_shared/aiSecurityGuard.ts';
 import { downloadMedia, sendTextMessage, sendTypingIndicator } from '../_shared/whatsappClient.ts';
 import { toWhatsappMarkdown } from '../_shared/formatter.ts';
-import { fetchTripContext, buildSystemPrompt, localDateIso, resolveActiveTrip, type TripRow } from '../_shared/tripContext.ts';
+import { fetchTripContext, buildSystemPrompt, localDateIso, resolveActiveTrip, type ParticipantRow, type TripRow } from '../_shared/tripContext.ts';
 import { createToolExecutor, TOOL_DECLARATIONS } from '../_shared/tripTools.ts';
 import { stagePendingWrite } from '../_shared/pendingWrites.ts';
 import {
@@ -144,6 +144,124 @@ function parseChangeMessages(value: Record<string, unknown>): IncomingMessage[] 
     }
   }
   return parsed;
+}
+
+export interface IncomingStatusError {
+  code?: number;
+  title?: string;
+  message?: string;
+}
+
+export interface IncomingStatusEvent {
+  waMessageId: string;
+  status: string;
+  recipientId: string | null;
+  errors: IncomingStatusError[];
+}
+
+function parseStatusErrors(rawErrors: unknown): IncomingStatusError[] {
+  if (!Array.isArray(rawErrors)) return [];
+  const errors: IncomingStatusError[] = [];
+  for (const item of rawErrors) {
+    if (typeof item !== 'object' || item === null) continue;
+    const e = item as Record<string, unknown>;
+    errors.push({
+      ...(typeof e.code === 'number' ? { code: e.code } : {}),
+      ...(typeof e.title === 'string' ? { title: e.title } : {}),
+      ...(typeof e.message === 'string' ? { message: e.message } : {}),
+    });
+  }
+  return errors;
+}
+
+function parseChangeStatuses(value: Record<string, unknown>): IncomingStatusEvent[] {
+  const statuses = value.statuses;
+  if (!Array.isArray(statuses)) return [];
+
+  const parsed: IncomingStatusEvent[] = [];
+  for (const raw of statuses) {
+    if (typeof raw !== 'object' || raw === null) continue;
+    const s = raw as Record<string, unknown>;
+    if (typeof s.id !== 'string' || typeof s.status !== 'string') continue;
+    parsed.push({
+      waMessageId: s.id,
+      status: s.status,
+      recipientId: typeof s.recipient_id === 'string' ? s.recipient_id : null,
+      errors: parseStatusErrors(s.errors),
+    });
+  }
+  return parsed;
+}
+
+/** Extrai eventos de status de entrega (`statuses[]`) do payload do webhook da Meta. */
+export function extractDeliveryStatuses(payload: unknown): IncomingStatusEvent[] {
+  if (typeof payload !== 'object' || payload === null) return [];
+  const entries = (payload as Record<string, unknown>).entry;
+  if (!Array.isArray(entries)) return [];
+
+  const statuses: IncomingStatusEvent[] = [];
+  for (const entry of entries) {
+    const changes = (entry as Record<string, unknown>).changes;
+    if (!Array.isArray(changes)) continue;
+    for (const change of changes) {
+      const value = (change as Record<string, unknown>).value as Record<string, unknown> | undefined;
+      if (value) statuses.push(...parseChangeStatuses(value));
+    }
+  }
+  return statuses;
+}
+
+async function recordDeliveryFailure(supabase: SupabaseClient, ev: IncomingStatusEvent): Promise<void> {
+  const { data: row, error: lookupErr } = await supabase
+    .from('whatsapp_messages')
+    .select('id, payload')
+    .eq('wa_message_id', ev.waMessageId)
+    .maybeSingle();
+  if (lookupErr) {
+    console.warn(`[whatsapp-webhook] Falha ao consultar whatsapp_messages para ${ev.waMessageId}:`, lookupErr.message);
+  } else if (row) {
+    const existing = typeof row.payload === 'object' && row.payload !== null && !Array.isArray(row.payload)
+      ? (row.payload as Record<string, unknown>)
+      : {};
+    const { error: updateErr } = await supabase
+      .from('whatsapp_messages')
+      .update({
+        payload: { ...existing, delivery_status: 'failed', failed_at: new Date().toISOString(), meta_errors: ev.errors },
+      })
+      .eq('id', row.id);
+    if (updateErr) {
+      console.warn(`[whatsapp-webhook] Falha ao atualizar payload de ${ev.waMessageId}:`, updateErr.message);
+    }
+  }
+  console.error(`[whatsapp-webhook] Falha assíncrona na entrega de ${ev.waMessageId}:`, ev.errors);
+
+  const { error: delErr } = await supabase
+    .from('trip_broadcast_deliveries')
+    .delete()
+    .eq('wa_message_id', ev.waMessageId);
+  if (delErr) {
+    console.warn(`[whatsapp-webhook] Falha ao liberar entrega de broadcast ${ev.waMessageId}:`, delErr.message);
+  }
+}
+
+/** Processa status assíncronos de entrega da Meta, registrando falhas e liberando broadcasts para retry. */
+export async function processDeliveryStatuses(
+  supabase: SupabaseClient,
+  statuses: IncomingStatusEvent[],
+): Promise<{ processed: number; failed: number }> {
+  let processed = 0;
+  let failed = 0;
+  for (const ev of statuses) {
+    processed++;
+    if (ev.status !== 'failed' || !ev.waMessageId) continue;
+    failed++;
+    try {
+      await recordDeliveryFailure(supabase, ev);
+    } catch (err) {
+      console.error(`[whatsapp-webhook] Erro ao processar falha de entrega ${ev.waMessageId}:`, err);
+    }
+  }
+  return { processed, failed };
 }
 
 /** Extrai mensagens de texto, localização e mídia (imagem/PDF) do payload da Meta. */
@@ -849,12 +967,33 @@ async function handleQuotaExceededReply(
   return 'replied:quota-exceeded';
 }
 
+function resolveSenderParticipant(
+  participants: ParticipantRow[],
+  fromPhone: string,
+  participantId?: string,
+): ParticipantRow | null {
+  const senderDigits = fromPhone.replace(/\D/g, '');
+  if (senderDigits) {
+    const byPhone = participants.find(p => (p.whatsapp_phone ?? '').replace(/\D/g, '') === senderDigits);
+    if (byPhone) return byPhone;
+  }
+  if (participantId) {
+    return participants.find(p => p.id === participantId) ?? null;
+  }
+  return null;
+}
+
+function resolveTripCurrencyBase(rawBase: string | undefined): 'USD' | 'EUR' | 'BRL' {
+  return rawBase === 'EUR' || rawBase === 'BRL' ? rawBase : 'USD';
+}
+
 async function executeAndReplyChat(
   supabase: SupabaseClient,
   input: {
     config: QuotaConfig;
     msg: IncomingTextMessage;
     ctx: Awaited<ReturnType<typeof fetchTripContext>>;
+    senderParticipantId?: string;
     aiConfig: TenantAiConfigRow | null;
     quota: QuotaStatus;
     todayIso: string;
@@ -870,11 +1009,16 @@ async function executeAndReplyChat(
   let extraTokensOut = 0;
   let extraCostUsd = 0;
 
+  const senderParticipant = resolveSenderParticipant(
+    input.ctx.participants,
+    input.msg.from,
+    input.senderParticipantId,
+  );
   const history = await loadHistory(supabase, input.config.tenant_id, input.msg.from, input.msg.waMessageId);
   const { text, usage, provider, model, costUsd, fallbackFrom } = await chatWithConfiguredProvider({
     config: input.aiConfig ?? { provider: 'gemini', model_name: null, temperature: 0.4 },
     keys: { geminiApiKey, claudeApiKey },
-    systemPrompt: buildSystemPrompt(input.ctx, input.todayIso, input.config.timezone, input.now),
+    systemPrompt: buildSystemPrompt(input.ctx, input.todayIso, input.config.timezone, input.now, senderParticipant),
     history,
     userText: input.msg.text,
     tools: TOOL_DECLARATIONS,
@@ -891,6 +1035,7 @@ async function executeAndReplyChat(
       googleMapsApiKey: getEnv('GOOGLE_MAPS_API_KEY') ?? null,
       geminiApiKey,
       geminiModel: resolveGeminiModel(input.aiConfig?.model_name),
+      tripCurrencyBase: resolveTripCurrencyBase(input.ctx.trip?.currency_base),
       onExtraUsage: u => {
         extraTokensIn += u.tokensIn;
         extraTokensOut += u.tokensOut;
@@ -1004,6 +1149,7 @@ async function handleMessage(supabase: SupabaseClient, msg: IncomingTextMessage)
     config,
     msg: { ...msg, text: sec.sanitizedText },
     ctx,
+    senderParticipantId: selected.participant.id,
     aiConfig: limitCheck.aiConfig,
     quota: limitCheck.quota,
     todayIso,

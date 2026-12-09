@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from 'jsr:@supabase/supabase-js@2';
-import { sendTextMessage } from '../_shared/whatsappClient.ts';
+import { sendProactiveMessage } from '../_shared/whatsappClient.ts';
 import {
   ITINERARY_COLUMNS,
   localDateIso,
@@ -7,14 +7,21 @@ import {
   youngestWithHeight,
   addDaysIso,
   type ParticipantRow,
+  type TripRow,
 } from '../_shared/tripContext.ts';
 import {
   isWithinQuietHours,
   localMinutesOfDay,
   selectDueReminders,
+  type DueReminder,
   type ReminderCandidate,
 } from '../_shared/reminderScheduler.ts';
-import { formatActivityReminder } from '../_shared/formatter.ts';
+import {
+  formatActivityReminder,
+  formatFlightBoardingReminder,
+  type DigestChild,
+  type DigestFlight,
+} from '../_shared/formatter.ts';
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -102,25 +109,241 @@ type VerifiedParticipantRow = ParticipantRow & {
   whatsapp_verified_at?: string | null;
 };
 
-async function processTenant(
+type TenantConfig = Omit<ConfigRow, 'phone_number_id'> & { phone_number_id: string };
+
+type DueFlightRow = DigestFlight & {
+  id: string;
+  passenger_ids: unknown;
+};
+
+function proactiveTemplateConfig(): { templateName: string | null; templateLanguage: string } {
+  return {
+    templateName: Deno.env.get('META_WA_FALLBACK_TEMPLATE_NAME') ?? null,
+    templateLanguage: Deno.env.get('META_WA_FALLBACK_TEMPLATE_LANG') ?? 'pt_BR',
+  };
+}
+
+async function flightReminderAlreadySent(
   supabase: SupabaseClient,
-  config: Omit<ConfigRow, 'phone_number_id'> & { phone_number_id: string },
+  tenantId: string,
+  flightId: string,
+  participantId: string,
+): Promise<boolean> {
+  const { data, error } = await supabase
+    .from('whatsapp_messages')
+    .select('id')
+    .eq('tenant_id', tenantId)
+    .eq('kind', 'reminder')
+    .contains('payload', { flight_id: flightId, participant_id: participantId })
+    .limit(1);
+  if (error) throw new Error(`Erro ao consultar dedupe de voo: ${error.message}`);
+  return (data?.length ?? 0) > 0;
+}
+
+async function deliverFlightReminder(
+  supabase: SupabaseClient,
+  config: TenantConfig,
+  flight: DueFlightRow,
+  recipient: VerifiedParticipantRow,
+  minutesUntil: number,
+  metaToken: string,
+): Promise<'sent' | 'skipped' | 'failed'> {
+  if (await flightReminderAlreadySent(supabase, config.tenant_id, flight.id, recipient.id)) {
+    return 'skipped';
+  }
+  const phone = recipient.whatsapp_phone!.replace(/\D/g, '');
+  const recipientName = recipient.nickname ?? recipient.full_name;
+  const text = formatFlightBoardingReminder({
+    flight,
+    minutesUntil,
+    recipientName,
+    tripTimezone: config.timezone,
+  });
+  try {
+    const sent = await sendProactiveMessage({
+      phoneNumberId: config.phone_number_id,
+      accessToken: metaToken,
+      to: phone,
+      text,
+      recipientName,
+      ...proactiveTemplateConfig(),
+    });
+    await supabase.from('whatsapp_messages').insert({
+      tenant_id: config.tenant_id,
+      wa_message_id: sent.waMessageId,
+      direction: 'outbound',
+      sender_phone: phone,
+      body: text,
+      kind: 'reminder',
+      payload: { flight_id: flight.id, participant_id: recipient.id },
+    });
+    return 'sent';
+  } catch (err) {
+    console.error(`[activity-reminders] Falha ao enviar lembrete de voo para ${phone}:`, err);
+    return 'failed';
+  }
+}
+
+async function sendDueFlightReminders(
+  supabase: SupabaseClient,
+  config: TenantConfig,
+  trip: TripRow,
+  recipients: VerifiedParticipantRow[],
+  now: Date,
+  metaToken: string,
+): Promise<string | null> {
+  const minDep = new Date(now.getTime() + 45 * 60_000).toISOString();
+  const maxDep = new Date(now.getTime() + 240 * 60_000).toISOString();
+  const { data: flights, error } = await supabase
+    .from('flights')
+    .select('id, airline, flight_number, origin_airport, destination_airport, departure_time, arrival_time, terminal, booking_code, passenger_ids')
+    .eq('trip_id', trip.id)
+    .in('status', ['booked', 'confirmed'])
+    .gte('departure_time', minDep)
+    .lte('departure_time', maxDep);
+  if (error) throw new Error(`Erro ao consultar voos: ${error.message}`);
+  if (!flights || flights.length === 0) return null;
+
+  let sentCount = 0;
+  const failures: string[] = [];
+
+  for (const flight of flights as DueFlightRow[]) {
+    const minutesUntil = Math.round((new Date(flight.departure_time).getTime() - now.getTime()) / 60_000);
+    const paxIds = Array.isArray(flight.passenger_ids) ? flight.passenger_ids : [];
+    const targetRecipients = paxIds.length > 0 ? recipients.filter(r => paxIds.includes(r.id)) : recipients;
+
+    for (const recipient of targetRecipients) {
+      const outcome = await deliverFlightReminder(supabase, config, flight, recipient, minutesUntil, metaToken);
+      if (outcome === 'sent') sentCount++;
+      else if (outcome === 'failed') failures.push(recipient.whatsapp_phone!.replace(/\D/g, ''));
+    }
+  }
+
+  if (sentCount === 0 && failures.length === 0) return null;
+  return `flights:sent:${sentCount}${failures.length ? ` failed:${failures.join(',')}` : ''}`;
+}
+
+async function deliverActivityReminder(
+  supabase: SupabaseClient,
+  config: TenantConfig,
+  tripId: string,
+  reminder: DueReminder,
+  recipient: VerifiedParticipantRow,
+  text: string,
+  now: Date,
+  metaToken: string,
+): Promise<'sent' | 'duplicate' | 'failed'> {
+  // Reserva antes de enviar: se o processo morrer entre reserva e envio,
+  // perde-se um aviso; a ordem inversa mandaria o mesmo aviso duas vezes,
+  // que é o erro mais visível para a família.
+  const { data: claim, error: claimErr } = await supabase
+    .from('activity_reminders')
+    .insert({
+      tenant_id: config.tenant_id,
+      trip_id: tripId,
+      itinerary_item_id: reminder.item.id,
+      participant_id: recipient.id,
+      kind: 'lead',
+      lead_minutes: reminder.leadMinutes,
+      scheduled_for: new Date(now.getTime() + reminder.minutesUntil * 60_000).toISOString(),
+    })
+    .select('id')
+    .single();
+
+  if (claimErr) {
+    if (claimErr.code === '23505') return 'duplicate';
+    throw new Error(`Erro ao registrar aviso: ${claimErr.message}`);
+  }
+
+  const phone = recipient.whatsapp_phone!.replace(/\D/g, '');
+  const recipientName = recipient.nickname ?? recipient.full_name;
+  try {
+    const sent = await sendProactiveMessage({
+      phoneNumberId: config.phone_number_id,
+      accessToken: metaToken,
+      to: phone,
+      text,
+      recipientName,
+      ...proactiveTemplateConfig(),
+    });
+    await supabase.from('whatsapp_messages').insert({
+      tenant_id: config.tenant_id,
+      wa_message_id: sent.waMessageId,
+      direction: 'outbound',
+      sender_phone: phone,
+      body: text,
+      kind: 'reminder',
+    });
+    return 'sent';
+  } catch (err) {
+    // Libera a reserva para a próxima execução tentar de novo enquanto a
+    // atividade não começar (janela de 24h fechada, erro pontual da Meta).
+    console.error(`[activity-reminders] Falha ao enviar para ${phone}:`, err);
+    await supabase.from('activity_reminders').delete().eq('id', claim.id);
+    return 'failed';
+  }
+}
+
+async function dispatchDueActivityReminders(
+  supabase: SupabaseClient,
+  config: TenantConfig,
+  tripId: string,
+  due: DueReminder[],
+  recipients: VerifiedParticipantRow[],
+  childInfo: DigestChild | null,
+  sentKeys: Set<string>,
   now: Date,
   metaToken: string,
 ): Promise<string> {
-  const todayIso = localDateIso(now, config.timezone);
-  const nowLocalMinutes = localMinutesOfDay(now, config.timezone);
+  let sentCount = 0;
+  let skippedCount = 0;
+  const failures: string[] = [];
 
-  // Silêncio adia, não cancela: o aviso represado sai na primeira rodada depois
-  // da janela, desde que a atividade ainda não tenha começado.
-  if (isWithinQuietHours(nowLocalMinutes, config.quiet_hours_start, config.quiet_hours_end)) {
-    return 'skipped:janela-de-silencio';
+  for (const reminder of due) {
+    const text = formatActivityReminder({
+      item: {
+        time_start: reminder.item.time_start,
+        title: reminder.item.title,
+        category: reminder.item.category,
+        park: reminder.item.park,
+        city: reminder.item.city,
+        notes: reminder.item.notes,
+        min_height_cm: reminder.item.min_height_cm,
+      },
+      minutesUntil: reminder.minutesUntil,
+      child: childInfo,
+    });
+    const itemPartIds = Array.isArray((reminder.item as { participant_ids?: unknown }).participant_ids)
+      ? ((reminder.item as { participant_ids: string[] }).participant_ids)
+      : [];
+    const targetRecipients = itemPartIds.length > 0 ? recipients.filter(r => itemPartIds.includes(r.id)) : recipients;
+
+    for (const recipient of targetRecipients) {
+      if (sentKeys.has(`${reminder.item.id}:${recipient.id}`)) {
+        skippedCount++;
+        continue;
+      }
+      const outcome = await deliverActivityReminder(supabase, config, tripId, reminder, recipient, text, now, metaToken);
+      if (outcome === 'sent') sentCount++;
+      else if (outcome === 'duplicate') skippedCount++;
+      else failures.push(recipient.whatsapp_phone!.replace(/\D/g, ''));
+    }
   }
 
-  const trip = await resolveActiveTrip(supabase, config.tenant_id, todayIso);
-  if (!trip) return 'skipped:sem-viagem-ativa';
-  if (todayIso < trip.start_date || todayIso > trip.end_date) return 'skipped:fora-da-viagem';
+  return `sent:${sentCount} skipped:${skippedCount}${failures.length ? ` failed:${failures.join(',')}` : ''}`;
+}
 
+async function processActivityReminders(
+  supabase: SupabaseClient,
+  config: TenantConfig,
+  trip: TripRow,
+  roster: VerifiedParticipantRow[],
+  recipients: VerifiedParticipantRow[],
+  todayIso: string,
+  nowLocalMinutes: number,
+  now: Date,
+  metaToken: string,
+): Promise<string> {
   const tomorrowIso = addDaysIso(todayIso, 1);
   const [itemsRes, lastReminderRes] = await Promise.all([
     supabase
@@ -157,19 +380,6 @@ async function processTenant(
   });
   if (due.length === 0) return 'skipped:nada-na-janela-ou-cooldown';
 
-  const { data: participants, error: partErr } = await supabase
-    .from('participants')
-    .select('id, full_name, nickname, is_minor, height_cm, whatsapp_phone, whatsapp_opt_in, whatsapp_verified_at')
-    .eq('trip_id', trip.id);
-  if (partErr) throw new Error(`Erro ao consultar participantes: ${partErr.message}`);
-
-  const roster = (participants ?? []) as VerifiedParticipantRow[];
-  const recipients = roster.filter(p => Boolean(p.whatsapp_phone) && p.whatsapp_opt_in === true && Boolean(p.whatsapp_verified_at));
-  if (recipients.length === 0) return 'skipped:sem-telefones';
-
-  const child = youngestWithHeight(roster);
-  const childInfo = child ? { nickname: child.nickname ?? child.full_name, height_cm: child.height_cm } : null;
-
   // Pré-consulta do ledger: evita reprocessar (e refalhar no unique) os avisos
   // já enviados, que continuam "na janela" por várias execuções seguidas.
   const { data: alreadySent, error: ledgerErr } = await supabase
@@ -180,83 +390,46 @@ async function processTenant(
   if (ledgerErr) throw new Error(`Erro ao consultar avisos enviados: ${ledgerErr.message}`);
 
   const sentKeys = new Set((alreadySent ?? []).map(r => `${r.itinerary_item_id}:${r.participant_id}`));
+  const child = youngestWithHeight(roster);
+  const childInfo = child ? { nickname: child.nickname ?? child.full_name, height_cm: child.height_cm } : null;
 
-  let sentCount = 0;
-  let skippedCount = 0;
-  const failures: string[] = [];
+  return dispatchDueActivityReminders(supabase, config, trip.id, due, recipients, childInfo, sentKeys, now, metaToken);
+}
 
-  for (const reminder of due) {
-    const text = formatActivityReminder({
-      item: {
-        time_start: reminder.item.time_start,
-        title: reminder.item.title,
-        category: reminder.item.category,
-        park: reminder.item.park,
-        city: reminder.item.city,
-        notes: reminder.item.notes,
-        min_height_cm: reminder.item.min_height_cm,
-      },
-      minutesUntil: reminder.minutesUntil,
-      child: childInfo,
-    });
+async function processTenant(
+  supabase: SupabaseClient,
+  config: TenantConfig,
+  now: Date,
+  metaToken: string,
+): Promise<string> {
+  const todayIso = localDateIso(now, config.timezone);
+  const nowLocalMinutes = localMinutesOfDay(now, config.timezone);
 
-    for (const recipient of recipients) {
-      if (sentKeys.has(`${reminder.item.id}:${recipient.id}`)) {
-        skippedCount++;
-        continue;
-      }
-
-      // Reserva antes de enviar: se o processo morrer entre reserva e envio,
-      // perde-se um aviso; a ordem inversa mandaria o mesmo aviso duas vezes,
-      // que é o erro mais visível para a família.
-      const { data: claim, error: claimErr } = await supabase
-        .from('activity_reminders')
-        .insert({
-          tenant_id: config.tenant_id,
-          trip_id: trip.id,
-          itinerary_item_id: reminder.item.id,
-          participant_id: recipient.id,
-          kind: 'lead',
-          lead_minutes: reminder.leadMinutes,
-          scheduled_for: new Date(now.getTime() + reminder.minutesUntil * 60_000).toISOString(),
-        })
-        .select('id')
-        .single();
-
-      if (claimErr) {
-        if (claimErr.code === '23505') {
-          skippedCount++;
-          continue;
-        }
-        throw new Error(`Erro ao registrar aviso: ${claimErr.message}`);
-      }
-
-      const phone = recipient.whatsapp_phone!.replace(/\D/g, '');
-      try {
-        const sent = await sendTextMessage({
-          phoneNumberId: config.phone_number_id,
-          accessToken: metaToken,
-          to: phone,
-          text,
-        });
-        await supabase.from('whatsapp_messages').insert({
-          tenant_id: config.tenant_id,
-          wa_message_id: sent.waMessageId,
-          direction: 'outbound',
-          sender_phone: phone,
-          body: text,
-          kind: 'reminder',
-        });
-        sentCount++;
-      } catch (err) {
-        // Libera a reserva para a próxima execução tentar de novo enquanto a
-        // atividade não começar (janela de 24h fechada, erro pontual da Meta).
-        console.error(`[activity-reminders] Falha ao enviar para ${phone}:`, err);
-        await supabase.from('activity_reminders').delete().eq('id', claim.id);
-        failures.push(phone);
-      }
-    }
+  // Silêncio adia, não cancela: o aviso represado sai na primeira rodada depois
+  // da janela, desde que a atividade ainda não tenha começado.
+  if (isWithinQuietHours(nowLocalMinutes, config.quiet_hours_start, config.quiet_hours_end)) {
+    return 'skipped:janela-de-silencio';
   }
 
-  return `sent:${sentCount} skipped:${skippedCount}${failures.length ? ` failed:${failures.join(',')}` : ''}`;
+  const trip = await resolveActiveTrip(supabase, config.tenant_id, todayIso);
+  if (!trip) return 'skipped:sem-viagem-ativa';
+  if (todayIso < addDaysIso(trip.start_date, -2) || todayIso > trip.end_date) return 'skipped:fora-da-viagem';
+
+  const { data: participants, error: partErr } = await supabase
+    .from('participants')
+    .select('id, full_name, nickname, is_minor, height_cm, whatsapp_phone, whatsapp_opt_in, whatsapp_verified_at')
+    .eq('trip_id', trip.id);
+  if (partErr) throw new Error(`Erro ao consultar participantes: ${partErr.message}`);
+
+  const roster = (participants ?? []) as VerifiedParticipantRow[];
+  const recipients = roster.filter(p => Boolean(p.whatsapp_phone) && p.whatsapp_opt_in === true && Boolean(p.whatsapp_verified_at));
+  if (recipients.length === 0) return 'skipped:sem-telefones';
+
+  const flightStatus = await sendDueFlightReminders(supabase, config, trip, recipients, now, metaToken);
+  const activityStatus =
+    todayIso >= addDaysIso(trip.start_date, -1)
+      ? await processActivityReminders(supabase, config, trip, roster, recipients, todayIso, nowLocalMinutes, now, metaToken)
+      : 'skipped:pre-viagem';
+
+  return flightStatus ? `${activityStatus} | ${flightStatus}` : activityStatus;
 }
