@@ -1,6 +1,7 @@
 import React from 'react';
 import { useTrip } from '../../context/TripContext';
 import { calculateGiftCardPortfolioSavings } from '../../services/giftCardCalculator';
+import { toUsdConverter } from '../../services/exchangeRateService';
 import { computePreparationScore } from '../../services/auditEngine';
 import { KpiCard } from '../../components/ui/KpiCard';
 import type { NavTab } from '../../components/Navigation';
@@ -52,6 +53,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
     auditFindings,
     formatAmount,
     currency,
+    exchangeRate,
+    eurExchangeRate,
   } = useTrip();
 
   const {
@@ -59,7 +62,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
     totalNetCost: totalNetCostGC,
     totalSavings: totalSavingsGC,
     avgSavingsPct,
-  } = calculateGiftCardPortfolioSavings(giftCards);
+  } = calculateGiftCardPortfolioSavings(giftCards, toUsdConverter(exchangeRate, eurExchangeRate));
 
   const { score: prepScore, unresolvedCritical, unresolvedWarning } = computePreparationScore(auditFindings);
   const car = transports.find(t => t.type === 'rental_car');

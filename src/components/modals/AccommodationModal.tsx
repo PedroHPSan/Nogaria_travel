@@ -19,6 +19,28 @@ const ACCOMMODATION_STATUS_OPTIONS: readonly Accommodation['status'][] = ['confi
 
 const CHECK_IN_TIME = '15:00';
 const CHECK_OUT_TIME = '11:00';
+/**
+ * Teto da busca histórica inteira (Supabase + BCB + Frankfurter). O Salvar espera a
+ * busca, e a consulta ao banco não tem teto próprio; fica acima da soma dos tetos HTTP
+ * para não descartar uma resposta boa do último fallback.
+ */
+const HISTORICAL_LOOKUP_TIMEOUT_MS = 20_000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Busca de cotação passou de ${ms} ms`)), ms);
+    promise.then(
+      value => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err: unknown) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
 
 /**
  * O banco guarda check-in/out como `date` (aaaa-mm-dd), mas o campo é datetime-local:
@@ -52,6 +74,12 @@ const DEFAULT_RATES: FxRatesMap = {
 function formatBrDate(isoDate: string): string {
   const [y, m, d] = isoDate.slice(0, 10).split('-');
   return y && m && d ? `${d}/${m}/${y}` : isoDate;
+}
+
+/** Cotação que pode ser gravada como trava histórica: a de hoje (não confirmada) nunca vale. */
+function historicalFxRateFor(pricing: AccommodationPricingState): number | undefined {
+  if (!pricing.purchaseDate || !pricing.fxRateConfirmed || pricing.fxRateUsed <= 0) return undefined;
+  return pricing.fxRateUsed;
 }
 
 export const AccommodationModal: React.FC<AccommodationModalProps> = ({
@@ -91,16 +119,21 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
     paymentMethod: defaultPaymentMethodFor(defaultCurrency),
     fxLookupLabel: null,
     fxLookupLoading: false,
+    fxRateConfirmed: false,
   });
 
   const lookupSeqRef = useRef(0);
+  const historicalFxRate = historicalFxRateFor(pricing);
 
   useEffect(() => {
     if (!isOpen) return;
+    // Busca pendente de uma abertura anterior não pode cair no formulário novo.
+    lookupSeqRef.current += 1;
     if (initialData) {
       const curr = initialData.currency || 'USD';
       const initialSpot = curr === 'EUR' ? spotRates.EUR : spotRates.USD;
-      const lockedRate = initialData.fx_rate_used && initialData.fx_rate_used > 0 ? initialData.fx_rate_used : initialSpot;
+      const hasStoredRate = Boolean(initialData.fx_rate_used && initialData.fx_rate_used > 0);
+      const lockedRate = hasStoredRate ? initialData.fx_rate_used! : initialSpot;
       setName(initialData.name || '');
       setChain(initialData.chain || '');
       setAddress(initialData.address || '');
@@ -127,6 +160,7 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
           ? `Cotação registrada para ${formatBrDate(initialData.purchase_date)}`
           : null,
         fxLookupLoading: false,
+        fxRateConfirmed: hasStoredRate,
       });
     } else {
       const initialSpot = defaultCurrency === 'EUR' ? spotRates.EUR : spotRates.USD;
@@ -153,28 +187,57 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
         paymentMethod: defaultPaymentMethodFor(defaultCurrency),
         fxLookupLabel: null,
         fxLookupLoading: false,
+        fxRateConfirmed: false,
       });
     }
   }, [initialData, isOpen, participants, defaultCurrency, defaultCity, defaultCheckIn, defaultCheckOut, spotRates.EUR, spotRates.USD]);
 
+  /** Invalida a busca em andamento: o resultado dela não vale mais para o formulário. */
+  const cancelRateLookup = () => {
+    lookupSeqRef.current += 1;
+  };
+
+  /** Cotação digitada (ex.: do extrato) vence a busca em andamento, que é descartada. */
+  const handleManualFxRate = (rate: number) => {
+    cancelRateLookup();
+    setPricing(prev => ({ ...prev, fxRateUsed: rate, fxRateConfirmed: true, fxLookupLoading: false }));
+  };
+
   const fetchRateFor = async (foreignCurrency: ForeignCurrency, dateIso: string) => {
     if (!dateIso || !lookupHistoricalRate) return;
     const seq = ++lookupSeqRef.current;
-    setPricing(prev => ({ ...prev, fxLookupLoading: true }));
-    const info = await lookupHistoricalRate(foreignCurrency, dateIso);
+    setPricing(prev => ({ ...prev, fxLookupLoading: true, fxRateConfirmed: false }));
+    let info: ExchangeRateInfo;
+    try {
+      info = await withTimeout(lookupHistoricalRate(foreignCurrency, dateIso), HISTORICAL_LOOKUP_TIMEOUT_MS);
+    } catch {
+      // Falha ou estouro do teto: libera o Salvar sem travar a de hoje como histórica;
+      // o aviso de "cotação não encontrada" na seção de preço é o retorno ao usuário.
+      if (seq === lookupSeqRef.current) setPricing(prev => ({ ...prev, fxLookupLoading: false }));
+      return;
+    }
     if (seq !== lookupSeqRef.current) return;
+
+    // A busca nunca rejeita quando tudo falha: devolve a constante de referência com
+    // source 'default', que não é a cotação de dia nenhum e não pode virar trava.
+    if (info.source === 'default') {
+      setPricing(prev => ({ ...prev, fxLookupLoading: false, fxRateConfirmed: false, fxLookupLabel: null }));
+      return;
+    }
 
     const sourceLabel = info.source === 'ptax' ? 'PTAX BCB' : info.source === 'market' ? 'Mercado' : 'Referência';
     setPricing(prev => ({
       ...prev,
       fxRateUsed: info.rate,
       fxLookupLoading: false,
+      fxRateConfirmed: true,
       fxLookupLabel: `${sourceLabel} (${formatBrDate(info.lastUpdated)}): 1 ${foreignCurrency} = R$ ${info.rate.toFixed(4)}`,
     }));
   };
 
   const handleChangeCurrency = (nextCurrency: Currency) => {
     const nextSpot = nextCurrency === 'EUR' ? spotRates.EUR : nextCurrency === 'USD' ? spotRates.USD : 1;
+    cancelRateLookup();
     setPricing(prev => ({
       ...prev,
       currency: nextCurrency,
@@ -182,6 +245,8 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
       // Real começa sem IOF (empresa no Brasil); o usuário troca para cartão se o site for estrangeiro.
       paymentMethod: defaultPaymentMethodFor(nextCurrency),
       fxLookupLabel: null,
+      fxLookupLoading: false,
+      fxRateConfirmed: false,
     }));
     if (nextCurrency !== 'BRL' && pricing.purchaseDate) {
       void fetchRateFor(nextCurrency, pricing.purchaseDate);
@@ -189,7 +254,14 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
   };
 
   const handleChangePurchaseDate = (dateIso: string) => {
-    setPricing(prev => ({ ...prev, purchaseDate: dateIso, fxLookupLabel: dateIso ? prev.fxLookupLabel : null }));
+    cancelRateLookup();
+    setPricing(prev => ({
+      ...prev,
+      purchaseDate: dateIso,
+      fxLookupLabel: dateIso ? prev.fxLookupLabel : null,
+      fxLookupLoading: false,
+      fxRateConfirmed: false,
+    }));
     if (dateIso && pricing.currency !== 'BRL') {
       void fetchRateFor(pricing.currency, dateIso);
     }
@@ -207,11 +279,12 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    // Enter no formulário também submete: sem esperar a busca, a cotação de hoje seria salva como histórica.
+    if (pricing.fxLookupLoading) return;
     if (!name.trim() || !city.trim()) return;
 
     const total = pricing.priceTotal !== '' ? Number(pricing.priceTotal) : 0;
-    const hasPurchaseDate = Boolean(pricing.purchaseDate);
-    const fxRate = pricing.currency === 'BRL' ? 1 : (hasPurchaseDate && pricing.fxRateUsed > 0 ? pricing.fxRateUsed : undefined);
+    const fxRate = pricing.currency === 'BRL' ? 1 : historicalFxRate;
     // amount_brl travado já leva o IOF da forma de pagamento; sem trava fica vazio e a DRE marca a mercado.
     const financials = computeAccommodationFinancials(
       {
@@ -362,11 +435,13 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
 
         <AccommodationPricingSection
           pricing={pricing}
+          historicalFxRate={historicalFxRate}
           checkIn={checkIn}
           checkOut={checkOut}
           status={status}
           spotRates={spotRates}
           onPatch={patch => setPricing(prev => ({ ...prev, ...patch }))}
+          onManualFxRate={handleManualFxRate}
           onChangeCurrency={handleChangeCurrency}
           onChangePurchaseDate={handleChangePurchaseDate}
           onChangePaymentMethod={handleChangePaymentMethod}
@@ -438,7 +513,8 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
           </button>
           <button
             type="submit"
-            className="px-5 py-2 rounded-xl bg-success-600 hover:bg-success-500 text-white font-bold shadow-lg shadow-success-600/30"
+            disabled={pricing.fxLookupLoading}
+            className="px-5 py-2 rounded-xl bg-success-600 hover:bg-success-500 text-white font-bold shadow-lg shadow-success-600/30 disabled:opacity-60 disabled:cursor-not-allowed"
           >
             Salvar Hospedagem
           </button>

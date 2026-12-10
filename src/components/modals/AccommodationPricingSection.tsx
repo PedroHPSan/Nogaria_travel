@@ -21,15 +21,24 @@ export interface AccommodationPricingState {
   paymentMethod: PaymentMethod | undefined;
   fxLookupLabel: string | null;
   fxLookupLoading: boolean;
+  /**
+   * A cotação veio da busca pela data da compra, do registro salvo ou foi
+   * digitada. Enquanto for false, `fxRateUsed` é só a cotação de hoje.
+   */
+  fxRateConfirmed: boolean;
 }
 
 interface AccommodationPricingSectionProps {
   pricing: AccommodationPricingState;
+  /** Cotação que será gravada como trava histórica (undefined = sem trava). */
+  historicalFxRate: number | undefined;
   checkIn: string;
   checkOut: string;
   status: Accommodation['status'];
   spotRates: FxRatesMap;
   onPatch: (patch: Partial<AccommodationPricingState>) => void;
+  /** Cotação digitada à mão: vale como trava e descarta a busca histórica em andamento. */
+  onManualFxRate: (rate: number) => void;
   onChangeCurrency: (currency: Currency) => void;
   onChangePurchaseDate: (dateIso: string) => void;
   onChangePaymentMethod: (paymentMethod: PaymentMethod | undefined) => void;
@@ -43,11 +52,13 @@ const CURRENCY_CARDS: { id: Currency; title: string; hint: string }[] = [
 
 export const AccommodationPricingSection: React.FC<AccommodationPricingSectionProps> = ({
   pricing,
+  historicalFxRate,
   checkIn,
   checkOut,
   status,
   spotRates,
   onPatch,
+  onManualFxRate,
   onChangeCurrency,
   onChangePurchaseDate,
   onChangePaymentMethod,
@@ -61,7 +72,7 @@ export const AccommodationPricingSection: React.FC<AccommodationPricingSectionPr
       price_total: numericTotal,
       currency,
       purchase_date: purchaseDate || undefined,
-      fx_rate_used: purchaseDate ? fxRateUsed : undefined,
+      fx_rate_used: historicalFxRate,
       payment_method: pricing.paymentMethod,
       check_in: checkIn,
       check_out: checkOut,
@@ -197,7 +208,9 @@ export const AccommodationPricingSection: React.FC<AccommodationPricingSectionPr
               {purchaseDate
                 ? pricing.fxLookupLoading
                   ? 'Consultando PTAX do dia da compra...'
-                  : pricing.fxLookupLabel ?? 'Cotação travada para a data da compra.'
+                  : pricing.fxRateConfirmed
+                    ? pricing.fxLookupLabel ?? 'Cotação travada para a data da compra.'
+                    : 'Cotação do dia da compra não encontrada: informe a cotação aplicada ou salve sem trava (a DRE usa a de hoje).'
                 : 'Em branco = pagamento no check-in (usa cotação de hoje na DRE).'}
             </p>
           </div>
@@ -212,7 +225,7 @@ export const AccommodationPricingSection: React.FC<AccommodationPricingSectionPr
               step="0.0001"
               disabled={!purchaseDate}
               value={purchaseDate ? fxRateUsed : spotRates[currency]}
-              onChange={e => onPatch({ fxRateUsed: Number(e.target.value) || 0 })}
+              onChange={e => onManualFxRate(Number(e.target.value) || 0)}
               className="w-full px-3 py-2 rounded-xl bg-ink-950 border border-ink-800 text-ink-100 focus:outline-none focus:border-info-500 font-mono font-semibold disabled:opacity-60"
             />
           </div>

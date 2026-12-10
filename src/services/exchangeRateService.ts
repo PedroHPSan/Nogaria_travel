@@ -50,10 +50,32 @@ const CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutos
 /** Uma PTAX mais velha que isto (feriadão + fim de semana) já não representa "hoje". */
 const MAX_STORED_RATE_AGE_DAYS = 7;
 const MAX_HISTORICAL_RATE_GAP_DAYS = 10;
+/** Teto por chamada HTTP de cotação: o Salvar da hospedagem espera a busca histórica. */
+export const FX_FETCH_TIMEOUT_MS = 8_000;
+// Só casa no início de palavra ("aeroporto" não é o Porto) — prefixo consumido em vez de
+// lookbehind, que Safari < 16.4 rejeita ao carregar o bundle. `porto` exige a palavra
+// inteira e recusa as cidades brasileiras "Porto X" mais comuns como destino.
 const EUROPEAN_DESTINATION_RE =
-  /(europa|espanha|madrid|barcelona|sevilla|val[eê]ncia|it[áa]lia|roma|mil[ãa]o|veneza|floren[çc]a|n[áa]poles|fran[çc]a|paris|nice|lyon|portugal|lisboa|porto|alemanha|berlim|munique|holanda|amsterd|b[ée]lgica|bruxelas|[áa]ustria|viena|su[íi][çc]a|gr[ée]cia|atenas|irlanda|dublin|cro[áa]cia)/i;
+  /(?:^|[^\p{L}])(europa|espanha|madrid|barcelona|sevilla|val[eê]ncia|it[áa]lia|roma|mil[ãa]o|veneza|floren[çc]a|n[áa]poles|fran[çc]a|paris|nice|lyon|portugal|lisboa|porto(?!\p{L})(?!\s+(?:alegre|seguro|velho|belo|de\s+galinhas))|alemanha|berlim|munique|holanda|amsterd|b[ée]lgica|bruxelas|[áa]ustria|viena|su[íi][çc]a|gr[ée]cia|atenas|irlanda|dublin|cro[áa]cia)/iu;
 
 const todayIso = () => todayLocalIso();
+
+/**
+ * GET com teto de tempo que devolve o JSON. AbortController + setTimeout em vez de
+ * `AbortSignal.timeout`, que não existe no Safari < 16 e viraria erro engolido
+ * (toda busca cairia no default). Lança em HTTP não-ok, rede ou estouro do teto.
+ */
+async function fetchJsonWithTimeout(url: string): Promise<unknown> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FX_FETCH_TIMEOUT_MS);
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return await response.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export interface ExchangeRateQueryChain {
   order: (column: string, opts: { ascending: boolean }) => {
@@ -241,9 +263,7 @@ export async function fetchMarketExchangeRate(pair: FxPair = 'USD-BRL'): Promise
   const base = pairBaseCurrency(pair);
   const awesomeKey = `${base}BRL`;
   try {
-    const response = await fetch(`https://economia.awesomeapi.com.br/last/${pair}`);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const data = (await response.json()) as Record<string, { bid?: unknown }>;
+    const data = (await fetchJsonWithTimeout(`https://economia.awesomeapi.com.br/last/${pair}`)) as Record<string, { bid?: unknown }>;
     const bid = Number(data?.[awesomeKey]?.bid);
     if (Number.isFinite(bid) && bid > 0) {
       return { rate: Number(bid.toFixed(4)), base, target: 'BRL', lastUpdated: todayIso(), source: 'market' };
@@ -253,9 +273,10 @@ export async function fetchMarketExchangeRate(pair: FxPair = 'USD-BRL'): Promise
   }
 
   try {
-    const response = await fetch(`https://api.frankfurter.dev/v1/latest?base=${base}&symbols=BRL`);
-    if (!response.ok) return null;
-    const data = (await response.json()) as { rates?: { BRL?: unknown }; date?: unknown };
+    const data = (await fetchJsonWithTimeout(`https://api.frankfurter.dev/v1/latest?base=${base}&symbols=BRL`)) as {
+      rates?: { BRL?: unknown };
+      date?: unknown;
+    };
     const rate = Number(data?.rates?.BRL);
     if (!Number.isFinite(rate) || rate <= 0) return null;
     const date = typeof data.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(data.date) ? data.date : todayIso();
@@ -352,29 +373,25 @@ export async function fetchHistoricalExchangeRate(
 
   const startIso = addDaysIso(cleanDate, -7);
   try {
-    const response = await fetch(buildBcbPtaxUrl(startIso, cleanDate, currency));
-    if (response.ok) {
-      const payload = await response.json();
-      const closing = parseLatestBcbClosing(payload, cleanDate);
-      if (closing) {
-        return { rate: closing.rate, base: currency, target: 'BRL', lastUpdated: closing.date, source: 'ptax' };
-      }
+    const payload = await fetchJsonWithTimeout(buildBcbPtaxUrl(startIso, cleanDate, currency));
+    const closing = parseLatestBcbClosing(payload, cleanDate);
+    if (closing) {
+      return { rate: closing.rate, base: currency, target: 'BRL', lastUpdated: closing.date, source: 'ptax' };
     }
   } catch {
     // Fallback histórico abaixo
   }
 
   try {
-    const response = await fetch(`https://api.frankfurter.dev/v1/${cleanDate}?base=${currency}&symbols=BRL`);
-    if (response.ok) {
-      const payload = (await response.json()) as { rates?: { BRL?: unknown }; date?: unknown };
-      const rate = Number(payload?.rates?.BRL);
-      if (Number.isFinite(rate) && rate > 0) {
-        const refDate = typeof payload.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(payload.date)
-          ? payload.date
-          : cleanDate;
-        return { rate: Number(rate.toFixed(4)), base: currency, target: 'BRL', lastUpdated: refDate, source: 'market' };
-      }
+    const payload = (await fetchJsonWithTimeout(
+      `https://api.frankfurter.dev/v1/${cleanDate}?base=${currency}&symbols=BRL`,
+    )) as { rates?: { BRL?: unknown }; date?: unknown };
+    const rate = Number(payload?.rates?.BRL);
+    if (Number.isFinite(rate) && rate > 0) {
+      const refDate = typeof payload.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(payload.date)
+        ? payload.date
+        : cleanDate;
+      return { rate: Number(rate.toFixed(4)), base: currency, target: 'BRL', lastUpdated: refDate, source: 'market' };
     }
   } catch {
     // Fallback default abaixo
@@ -400,6 +417,36 @@ export function formatOriginalCurrency(amount: number, currency: Currency): stri
     return `€ ${safe.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   }
   return `US$ ${safe.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+/**
+ * Valor gravado na moeda do próprio registro. `formatAmount` assume dólar e
+ * converte para a moeda de exibição, então só o que está em USD (ou registro
+ * antigo sem moeda) passa por ele; Euro e Real saem como foram digitados.
+ */
+export function formatRecordAmount(
+  amount: number,
+  currency: Currency | undefined,
+  formatUsdAmount: (amountUsd: number) => string,
+): string {
+  return currency && currency !== 'USD' ? formatOriginalCurrency(amount, currency) : formatUsdAmount(amount);
+}
+
+/**
+ * Converte um valor gravado em qualquer moeda para USD, sem arredondar — a mesma
+ * regra do `toUsd` da DRE, para que totais somados fora dela batam com ela.
+ */
+export function toUsdConverter(
+  exchangeRate: number,
+  eurExchangeRate: number,
+): (amount: number, currency: Currency) => number {
+  const usdRate = exchangeRate > 0 ? exchangeRate : DEFAULT_EXCHANGE_RATE;
+  const eurRate = eurExchangeRate > 0 ? eurExchangeRate : DEFAULT_EUR_EXCHANGE_RATE;
+  return (amount, currency) => {
+    if (currency === 'USD') return amount;
+    const inBrl = currency === 'EUR' ? amount * eurRate : amount;
+    return inBrl / usdRate;
+  };
 }
 
 export function convertMoney(

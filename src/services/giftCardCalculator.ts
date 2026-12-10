@@ -1,3 +1,5 @@
+import type { Currency } from '../types/database.types';
+
 export interface GiftCardFinancials {
   nominalValue: number;
   paidAmount: number;
@@ -48,10 +50,13 @@ export function calculateGiftCardFinancials(
  * records, each carrying its own denormalized nominal_value/net_cost).
  */
 export function calculateGiftCardPortfolioSavings(
-  giftCards: Array<{ nominal_value: number; net_cost: number }>
+  giftCards: Array<{ nominal_value: number; net_cost: number; currency?: Currency }>,
+  // Cada cartão está na própria moeda; somar valores nativos misturaria € com US$.
+  // Sem conversor, os valores são somados como estão (carteira toda em USD).
+  toUsd: (amount: number, currency: Currency) => number = amount => amount,
 ): { totalNominal: number; totalNetCost: number; totalSavings: number; avgSavingsPct: number } {
-  const totalNominal = giftCards.reduce((sum, g) => sum + g.nominal_value, 0);
-  const totalNetCost = giftCards.reduce((sum, g) => sum + g.net_cost, 0);
+  const totalNominal = giftCards.reduce((sum, g) => sum + toUsd(g.nominal_value, g.currency ?? 'USD'), 0);
+  const totalNetCost = giftCards.reduce((sum, g) => sum + toUsd(g.net_cost, g.currency ?? 'USD'), 0);
   const totalSavings = totalNominal - totalNetCost;
   const avgSavingsPct = totalNominal > 0 ? (totalSavings / totalNominal) * 100 : 0;
 

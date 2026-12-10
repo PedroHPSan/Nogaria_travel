@@ -3,6 +3,7 @@ import { useTrip } from '../../context/TripContext';
 import { GiftCardModal } from '../../components/modals/GiftCardModal';
 import { LoyaltyModal } from '../../components/modals/LoyaltyModal';
 import { calculateGiftCardPortfolioSavings } from '../../services/giftCardCalculator';
+import { formatRecordAmount, toUsdConverter } from '../../services/exchangeRateService';
 import { ViewHeader } from '../../components/ui/ViewHeader';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { SubTabs } from '../../components/ui/SubTabs';
@@ -29,7 +30,9 @@ export const GiftCardsView: React.FC = () => {
     updateLoyaltyAccount,
     deleteLoyaltyAccount,
     formatAmount,
-    currency
+    currency,
+    exchangeRate,
+    eurExchangeRate
   } = useTrip();
 
 
@@ -47,7 +50,7 @@ export const GiftCardsView: React.FC = () => {
 
   // Gift card summary calculations
   const { totalNominal, totalNetCost, totalSavings, avgSavingsPct } =
-    calculateGiftCardPortfolioSavings(tripGiftCards);
+    calculateGiftCardPortfolioSavings(tripGiftCards, toUsdConverter(exchangeRate, eurExchangeRate));
 
 
   // Gift Card Triggers
@@ -174,22 +177,22 @@ export const GiftCardsView: React.FC = () => {
                   <div className="grid grid-cols-2 gap-2 text-xs">
                     <div className="p-2.5 rounded-lg bg-ink-900/60 border border-ink-800">
                       <div className="text-ink-400 text-[10px]">Valor Nominal</div>
-                      <div className="font-bold text-ink-100 text-sm">{formatAmount(g.nominal_value)}</div>
+                      <div className="font-bold text-ink-100 text-sm">{formatRecordAmount(g.nominal_value, g.currency, formatAmount)}</div>
                     </div>
                     <div className="p-2.5 rounded-lg bg-ink-900/60 border border-ink-800">
                       <div className="text-ink-400 text-[10px]">Custo Real Líquido</div>
-                      <div className="font-bold text-success-400 text-sm">{formatAmount(g.net_cost)}</div>
+                      <div className="font-bold text-success-400 text-sm">{formatRecordAmount(g.net_cost, g.currency, formatAmount)}</div>
                     </div>
                   </div>
 
                   <div className="p-2.5 rounded-lg bg-success-500/10 border border-success-500/30 flex items-center justify-between text-xs text-success-300">
                     <span>Economia Efetiva:</span>
-                    <strong className="font-bold">{formatAmount(g.effective_savings)} ({g.effective_savings_pct.toFixed(1)}%)</strong>
+                    <strong className="font-bold">{formatRecordAmount(g.effective_savings, g.currency, formatAmount)} ({g.effective_savings_pct.toFixed(1)}%)</strong>
                   </div>
 
                   <div className="flex items-center justify-between text-xs pt-2 border-t border-ink-800">
                     <span className="text-ink-400">Comprador: <strong className="text-ink-200">{buyer?.full_name || 'Desconhecido'}</strong></span>
-                    <span className="text-ink-400">Saldo: <strong className="text-ink-100 font-bold">{formatAmount(g.current_balance)}</strong></span>
+                    <span className="text-ink-400">Saldo: <strong className="text-ink-100 font-bold">{formatRecordAmount(g.current_balance, g.currency, formatAmount)}</strong></span>
                   </div>
 
                 </div>
