@@ -21,7 +21,12 @@ interface CacheRow {
   expires_at: string;
 }
 
-interface MinimalSupabaseClient {
+// Exportado para os chamadores no Deno: o SupabaseClient do jsr não casa
+// estruturalmente com este tipo (o builder do postgrest-js é thenable, não
+// Promise) e a comparação ainda estoura o limite de instanciação (TS2589),
+// então eles convertem via `as unknown as MinimalSupabaseClient` — só tipo,
+// o objeto em runtime é o mesmo.
+export interface MinimalSupabaseClient {
   from: (table: string) => {
     select: (columns: string) => {
       eq: (column: string, value: string) => { maybeSingle: () => Promise<{ data: CacheRow | null }> };

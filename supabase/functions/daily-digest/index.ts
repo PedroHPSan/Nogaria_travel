@@ -23,7 +23,7 @@ import {
   type DigestWeather,
 } from '../_shared/formatter.ts';
 import { fetchDailyWeather, weatherPointForDay } from '../_shared/weather.ts';
-import { fetchParkDayStatus } from '../_shared/parkStatus.ts';
+import { fetchParkDayStatus, type MinimalSupabaseClient } from '../_shared/parkStatus.ts';
 import { formatConditionsAlertMessage, selectConditionAlerts } from '../_shared/conditionsAlert.ts';
 import { computeRoute } from '../_shared/maps.ts';
 
@@ -234,7 +234,7 @@ async function fetchPredominantParkStatus(
   }
   const predominantPark = [...parkCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
   if (!predominantPark) return null;
-  return fetchParkDayStatus(supabase, {
+  return fetchParkDayStatus(supabase as unknown as MinimalSupabaseClient, {
     park: predominantPark,
     dateIso,
     items: items.map(i => ({
@@ -569,7 +569,7 @@ async function checkConditionsAlert(
     }
     const predominantPark = [...parkCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
     const parkStatus = predominantPark
-      ? await fetchParkDayStatus(supabase, {
+      ? await fetchParkDayStatus(supabase as unknown as MinimalSupabaseClient, {
           park: predominantPark,
           dateIso: todayIso,
           items: ctx.todayItems.map(i => ({ id: String(i.id), title: String(i.title), external_entity_id: (i.external_entity_id as string | null) ?? null })),

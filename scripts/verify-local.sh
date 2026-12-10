@@ -2,8 +2,8 @@
 # Gate local — a mesma bateria que o CI rodaria, contra containers locais.
 # Nenhum passo fala com Supabase/Vercel remoto.
 #
-#   npm run verify:local        # níveis 1-3 (estático, unit, build, migrations do zero)
-#   npm run verify:local:fast   # níveis 1-2 + build, sem Docker (é o que o pre-push roda)
+#   npm run verify:local        # níveis 1-3 (estático, unit, build, deno check, migrations do zero, pgTAP)
+#   npm run verify:local:fast   # níveis 1-2 + build + deno check, sem Docker (é o que o pre-push roda)
 #   npm run verify:local:down   # derruba a stack local (preserva o volume)
 #
 # Um passo que quebra NÃO impede os seguintes: o valor está em saber quais
@@ -73,11 +73,20 @@ run 'Unit' npm test
 # ── Build: o que a Vercel faria, de graça, aqui ──────────────────────────────
 run 'Build' npm run build
 
+# ── Edge Functions: o `tsc -b` do build não enxerga supabase/functions/ ──────
+if command -v deno >/dev/null 2>&1; then
+  run 'Typecheck Edge Functions (deno check)' npm run typecheck:functions
+else
+  skip 'Typecheck Edge Functions (deno check)' 'deno não instalado — brew install deno'
+fi
+
 # ── Nível 3: migrations do zero no Supabase local ────────────────────────────
 if $FAST; then
   skip 'Migrations do zero' '--fast'
+  skip 'Testes de banco (pgTAP)' '--fast'
 elif ! docker info >/dev/null 2>&1; then
   skip 'Migrations do zero' 'Docker indisponível — suba o Docker Desktop'
+  skip 'Testes de banco (pgTAP)' 'Docker indisponível — suba o Docker Desktop'
 else
   if ! supabase status >/dev/null 2>&1; then
     STACK_STARTED_BY_GATE=true
@@ -87,6 +96,14 @@ else
     # drop + replay das migrations em banco vazio: o único teste de que elas
     # são ordenáveis e aplicam do zero. Apaga o dado local — é o propósito.
     run 'Migrations do zero (db reset)' supabase db reset
+    # pgTAP em supabase/tests/database/, contra o banco recém-resetado.
+    # `env -u`: com SUPABASE_DB_PASSWORD (a de produção) exportada no shell, a
+    # CLI usa essa senha contra o Postgres local e a autenticação falha.
+    if compgen -G 'supabase/tests/database/*.sql' >/dev/null; then
+      run 'Testes de banco (pgTAP)' env -u SUPABASE_DB_PASSWORD supabase test db
+    else
+      skip 'Testes de banco (pgTAP)' 'nenhum arquivo em supabase/tests/database/'
+    fi
   else
     printf '\033[31m✗ Supabase local não subiu\033[0m\n'
     FAILED+=('Supabase local')

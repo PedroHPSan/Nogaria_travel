@@ -156,7 +156,10 @@ export async function fetchTripContext(
     tenantId,
     trip,
     participants: (participantsRes.data ?? []) as ParticipantRow[],
-    todayItems: itemsRes.data ?? [],
+    // ITINERARY_COLUMNS é `string` (concatenação), e o parser de select do
+    // postgrest-js tipa isso como GenericStringError[] — mesmo cast de
+    // activity-reminders/index.ts.
+    todayItems: (itemsRes.data ?? []) as unknown as Record<string, unknown>[],
     tasksDueSoon: tasksRes.data ?? [],
     nextFlight: upcomingFlights[0] ?? null,
     upcomingFlights,
