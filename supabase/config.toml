@@ -411,6 +411,10 @@ verify_jwt = false
 [functions.trip-broadcasts]
 verify_jwt = false
 
+# Limpeza diária do Storage (fila storage_cleanup_queue de delete_tenant). Pública, gated por x-cron-secret (Vercel Cron).
+[functions.storage-cleanup]
+verify_jwt = false
+
 # Copiloto IA da web app (AiCopilotView) — autenticado via JWT do usuário + RLS.
 [functions.copilot-chat]
 verify_jwt = true

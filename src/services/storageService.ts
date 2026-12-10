@@ -132,14 +132,36 @@ export async function resolveTripDocumentUrl(fileUrl: string): Promise<ResolvedD
   return { url: '', error: 'URL do documento inválida.' };
 }
 
+const STORAGE_PAGE_SIZE = 100;
+
+/**
+ * Lista todos os objetos sob o prefixo, página a página e descendo em
+ * subpastas. Lista tudo antes de remover: apagar enquanto pagina por offset
+ * desloca as páginas seguintes e pula objetos.
+ */
+async function listBucketPrefixPaths(bucket: string, prefix: string): Promise<string[]> {
+  const paths: string[] = [];
+  for (let offset = 0; ; offset += STORAGE_PAGE_SIZE) {
+    const { data: items, error } = await supabase.storage
+      .from(bucket)
+      .list(prefix, { limit: STORAGE_PAGE_SIZE, offset, sortBy: { column: 'name', order: 'asc' } });
+    if (error) throw new Error(`Falha ao listar ${bucket}/${prefix}: ${error.message}`);
+    for (const item of items ?? []) {
+      const itemPath = `${prefix}/${item.name}`;
+      // No Storage, pasta vem na listagem com id null.
+      if (item.id === null) paths.push(...(await listBucketPrefixPaths(bucket, itemPath)));
+      else paths.push(itemPath);
+    }
+    if (!items || items.length < STORAGE_PAGE_SIZE) return paths;
+  }
+}
+
 async function removeBucketPrefix(bucket: string, prefix: string): Promise<void> {
-  const { data: items, error } = await supabase.storage.from(bucket).list(prefix, { limit: 100 });
-  if (error || !items || items.length === 0) return;
-  const paths = items
-    .filter(item => item.name && !item.name.endsWith('/'))
-    .map(item => `${prefix}/${item.name}`);
-  if (paths.length === 0) return;
-  await supabase.storage.from(bucket).remove(paths);
+  const paths = await listBucketPrefixPaths(bucket, prefix);
+  for (let start = 0; start < paths.length; start += STORAGE_PAGE_SIZE) {
+    const { error } = await supabase.storage.from(bucket).remove(paths.slice(start, start + STORAGE_PAGE_SIZE));
+    if (error) throw new Error(`Falha ao remover objetos de ${bucket}/${prefix}: ${error.message}`);
+  }
 }
 
 /**
@@ -148,14 +170,18 @@ async function removeBucketPrefix(bucket: string, prefix: string): Promise<void>
 export async function purgeTenantStorageObjects(tenantId: string): Promise<void> {
   if (!tenantId) return;
   try {
-    await removeBucketPrefix('trip-documents-temp', tenantId);
     const { data: tripRows } = await supabase
       .from('trips')
       .select('id')
       .eq('tenant_id', tenantId);
     const tripIds = (tripRows ?? []).map(row => row.id).filter(Boolean);
-    await Promise.all(tripIds.map(tripId => removeBucketPrefix(DOCUMENTS_BUCKET, tripId)));
+    // allSettled: a falha de um prefixo não impede a limpeza dos outros.
+    await Promise.allSettled([
+      removeBucketPrefix('trip-documents-temp', tenantId),
+      ...tripIds.map(tripId => removeBucketPrefix(DOCUMENTS_BUCKET, tripId)),
+    ]);
   } catch {
-    // Non-blocking: delete_tenant enqueues any leftovers in storage_cleanup_queue.
+    // Non-blocking: delete_tenant enqueues any leftovers in storage_cleanup_queue,
+    // drained daily by the storage-cleanup edge function.
   }
 }
