@@ -1,5 +1,6 @@
 import type { SupabaseClient } from 'jsr:@supabase/supabase-js@2';
 import { jsonWithCors } from '../_shared/cors.ts';
+import { recordAiUsage } from '../_shared/aiUsage.ts';
 import {
   chatWithConfiguredProvider,
   checkTenantAiQuotaAtomic,
@@ -139,7 +140,6 @@ async function recordUsageLog(
   supabase: SupabaseClient,
   input: {
     tenantId: string;
-    userName: string;
     provider: string;
     model: string;
     action: string;
@@ -148,18 +148,17 @@ async function recordUsageLog(
     costUsd: number;
   },
 ): Promise<void> {
-  const { error } = await supabase.from('ai_usage_logs').insert({
-    tenant_id: input.tenantId,
-    user_name: input.userName,
-    function_name: `itinerary_planner:${input.action}`,
+  // Via RPC: `viewer` roda as ações de leitura do planejador e precisa contar
+  // na cota do tenant, mas a RLS de ai_usage_logs barra o insert dele (#119).
+  await recordAiUsage(supabase, {
+    tenantId: input.tenantId,
+    functionName: `itinerary_planner:${input.action}`,
     provider: input.provider,
     model: input.model,
-    tokens_input: input.tokensIn,
-    tokens_output: input.tokensOut,
-    estimated_cost_usd: Number(input.costUsd.toFixed(6)),
-    timestamp: new Date().toISOString(),
+    tokensIn: input.tokensIn,
+    tokensOut: input.tokensOut,
+    costUsd: input.costUsd,
   });
-  if (error) console.error('[itinerary-planner] Falha ao registrar ai_usage_logs:', { error });
 }
 
 function validateScratchFreeText(params: TripPlanningParams, corsHeaders: Record<string, string>): Response | null {
@@ -268,7 +267,6 @@ async function runPdfGrounding(
     const costUsd = estimateCostUsd(DEFAULT_GEMINI_MODEL, webRes.usage);
     await recordUsageLog(ctx.supabase, {
       tenantId: ctx.trip.tenant_id,
-      userName: ctx.user.email ?? ctx.user.id,
       provider: 'gemini',
       model: DEFAULT_GEMINI_MODEL,
       action: 'import_pdf_grounding',
@@ -367,7 +365,6 @@ export async function handleImportPdf(ctx: PlannerContext, body: Record<string, 
   });
   await recordUsageLog(ctx.supabase, {
     tenantId: ctx.trip.tenant_id,
-    userName: ctx.user.email ?? ctx.user.id,
     provider: extractedRes.provider,
     model: extractedRes.model,
     action: 'import_pdf',
@@ -545,7 +542,6 @@ async function persistGeneratedBlock(
   const tokensOut = input.webRes.usage.tokensOut + input.llmRes.usage.tokensOut;
   await recordUsageLog(ctx.supabase, {
     tenantId: ctx.trip.tenant_id,
-    userName: ctx.user.email ?? ctx.user.id,
     provider: input.llmRes.provider,
     model: input.llmRes.model,
     action: 'generate_draft_block',
