@@ -762,7 +762,7 @@ async function handleTripSwitchCommand(
     tenantId: chosen.config.tenant_id,
     tripId: chosen.trip.id,
   });
-  if (sessionErr) throw new Error(`Falha ao trocar viagem ativa: ${sessionErr.message}`);
+  if (sessionErr) throw new Error(`Falha ao trocar viagem ativa: ${sessionErr}`);
 
   await sendAndLogReply(supabase, {
     tenantId: chosen.config.tenant_id,
