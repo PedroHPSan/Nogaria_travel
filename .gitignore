@@ -62,3 +62,6 @@ docs/Documentos oficiais viagem /PASSAGENS/Reserva YGI6YL realizada com sucesso.
 graphify-out/
 .claude/settings.json
 .claude/notion-session-log.local.json
+
+# Deno (deno check das Edge Functions gera um lock na raiz)
+deno.lock
