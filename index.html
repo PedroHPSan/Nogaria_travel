@@ -8,20 +8,8 @@
     <meta name="theme-color" content="#863bff" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <title>Nogaria Travel</title>
-    <script>
-      (function () {
-        try {
-          var KEY = 'ANTIGRAVITY_TRAVEL_PLATFORM_V1_theme';
-          var stored = localStorage.getItem(KEY);
-          var theme = stored === 'light' || stored === 'dark'
-            ? stored
-            : (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
-          document.documentElement.dataset.theme = theme;
-        } catch (e) {
-          document.documentElement.dataset.theme = 'dark';
-        }
-      })();
-    </script>
+    <!-- Síncrono de propósito (sem defer/async/module): precisa rodar antes da primeira pintura. -->
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <div id="root"></div>
