@@ -3,7 +3,7 @@
 # Nenhum passo fala com Supabase/Vercel remoto.
 #
 #   npm run verify:local        # níveis 1-3 (estático, unit, build, deno check, migrations do zero, pgTAP)
-#   npm run verify:local:fast   # níveis 1-2 + build, sem Docker (é o que o pre-push roda)
+#   npm run verify:local:fast   # níveis 1-2 + build + deno check, sem Docker (é o que o pre-push roda)
 #   npm run verify:local:down   # derruba a stack local (preserva o volume)
 #
 # Um passo que quebra NÃO impede os seguintes: o valor está em saber quais
