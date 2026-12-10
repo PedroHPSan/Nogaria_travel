@@ -1,6 +1,6 @@
 import type { SupabaseClient } from 'jsr:@supabase/supabase-js@2';
 import { jsonWithCors } from '../_shared/cors.ts';
-import type { AiUsageMeter } from '../_shared/aiUsage.ts';
+import { chargePaidUsageOnFailure, type AiUsageIncrement, type AiUsageMeter } from '../_shared/aiUsage.ts';
 import {
   chatWithConfiguredProvider,
   checkTenantAiQuotaAtomic,
@@ -480,7 +480,17 @@ export async function handleGenerateDraftBlock(ctx: PlannerContext, body: Record
   const webFactsSummary = webRes.succeeded
     ? `${webRes.text}\nFontes: ${sanitizeUrlList(webRes.sources).join(', ')}`
     : 'Pesquisa web indisponível no momento — marque todos os itens como provenance="estimated" e time_is_estimated=true.';
-  const llmRes = await chatWithConfiguredProvider({
+  // O grounding já foi cobrado: se o LLM lançar, ele precisa contar na cota (#120).
+  const groundingUsage = (): AiUsageIncrement | null => (webRes.succeeded
+    ? {
+        provider: 'gemini',
+        model: DEFAULT_GEMINI_MODEL,
+        tokensIn: webRes.usage.tokensIn,
+        tokensOut: webRes.usage.tokensOut,
+        costUsd: estimateCostUsd(DEFAULT_GEMINI_MODEL, webRes.usage),
+      }
+    : null);
+  const llmRes = await chargePaidUsageOnFailure(ctx.usage, groundingUsage, () => chatWithConfiguredProvider({
     config: applyProviderOverride(ctx.aiCtx.config, body.provider_override ?? body.provider_config ?? savedOverride, ctx.callerRole),
     keys: ctx.keys,
     systemPrompt: buildBlockPlannerSystemPrompt({ destination: ctx.trip.destination_main, startDate: ctx.trip.start_date, endDate: ctx.trip.end_date, currency: ctx.trip.currency_base, minorsSummary: blockCtx.minorsSummary }),
@@ -488,7 +498,7 @@ export async function handleGenerateDraftBlock(ctx: PlannerContext, body: Record
     userText: buildBlockUserPrompt({ blockDates, params, confirmedSummary: blockCtx.confirmedSummary, webFactsSummary }),
     tools: [],
     executeTool: async () => ({}),
-  });
+  }));
   return persistGeneratedBlock(ctx, { session, sessionId, blockDates, webRes, llmRes });
 }
 

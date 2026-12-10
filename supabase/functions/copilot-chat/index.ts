@@ -14,7 +14,7 @@ import {
   estimateCostUsd,
 } from '../_shared/aiProvider.ts';
 import { evaluateUserMessageSecurity, sanitizeChatHistory } from '../_shared/aiSecurityGuard.ts';
-import { createAiUsageMeter } from '../_shared/aiUsage.ts';
+import { chargePaidUsageOnFailure, createAiUsageMeter } from '../_shared/aiUsage.ts';
 import { createToolExecutor, TOOL_DECLARATIONS } from '../_shared/tripTools.ts';
 import { localDateIso, type ParticipantRow } from '../_shared/tripContext.ts';
 
@@ -216,6 +216,7 @@ Deno.serve(async request => {
     let extraTokensIn = 0;
     let extraTokensOut = 0;
     let extraCostUsd = 0;
+    let extraModel = '';
 
     // A reserva é fechada em qualquer saída: finalizada com o consumo ou, se a
     // chamada falhou antes disso, liberada (#120).
@@ -226,7 +227,12 @@ Deno.serve(async request => {
     });
     try {
       const startedAt = Date.now();
-      const { text, usage, provider, model, costUsd } = await chatWithConfiguredProvider({
+      // Tools podem fazer chamadas pagas (onExtraUsage) antes de a rodada principal
+      // lançar; esse consumo conta na cota em vez de a reserva ser liberada (#120).
+      const extraUsageSoFar = () => (extraModel
+        ? { provider: 'gemini', model: extraModel, tokensIn: extraTokensIn, tokensOut: extraTokensOut, costUsd: extraCostUsd }
+        : null);
+      const { text, usage, provider, model, costUsd } = await chargePaidUsageOnFailure(usageMeter, extraUsageSoFar, () => chatWithConfiguredProvider({
         config: aiConfigRes.data ?? { provider: 'gemini', model_name: null, temperature: 0.3 },
         keys: { geminiApiKey, claudeApiKey },
         systemPrompt: buildWebSystemPrompt(trip, participants, now, timeZone),
@@ -256,9 +262,10 @@ Deno.serve(async request => {
             extraTokensIn += u.tokensIn;
             extraTokensOut += u.tokensOut;
             extraCostUsd += estimateCostUsd(u.model, u);
+            extraModel = u.model;
           },
         }),
-      });
+      }));
       const elapsed = Date.now() - startedAt;
 
       const totalTokensIn = usage.tokensIn + extraTokensIn;

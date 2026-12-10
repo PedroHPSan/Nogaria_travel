@@ -129,6 +129,28 @@ export function createAiUsageMeter(supabase: AiUsageRpcClient, input: AiUsageMet
   };
 }
 
+/**
+ * Roda a chamada que pode lançar garantindo que o consumo já pago da requisição
+ * (grounding, chamadas internas de tools) entre no medidor antes de o erro subir.
+ * Sem isso o `settle` do `finally` encontra o medidor vazio e libera a reserva de
+ * uma requisição que já custou: os tokens somem da cota e a vaga de RPM/RPD volta (#120).
+ * Só no caminho de erro — no sucesso quem chama registra tudo junto, com o provedor
+ * da chamada principal como provedor da linha.
+ */
+export async function chargePaidUsageOnFailure<T>(
+  meter: AiUsageMeter,
+  paidSoFar: () => AiUsageIncrement | null,
+  call: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await call();
+  } catch (err) {
+    const paid = paidSoFar();
+    if (paid && (paid.tokensIn > 0 || paid.tokensOut > 0 || paid.costUsd > 0)) meter.add(paid);
+    throw err;
+  }
+}
+
 function sumOptional(a: number | undefined, b: number | undefined): number | undefined {
   if (a === undefined) return b;
   if (b === undefined) return a;
