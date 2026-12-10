@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { AiProviderConfig, AiUsageLog } from '../types/database.types';
 import type { WriteFailure } from './useWriteFailures';
+import { useSyncedState } from './useSyncedState';
 import type { SupabaseLike } from './useTripsData';
 import { newId } from '../services/ids';
 import { aiConfigFromRow, aiConfigToInsert, aiUsageLogFromRow, type AiProviderConfigRow, type AiUsageLogRow } from './mappers/aiConfigMapper';
@@ -37,7 +38,7 @@ export interface AiDataDeps {
 }
 
 export function useAiData({ client, tenantId, recordFailure }: AiDataDeps) {
-  const [aiConfigs, setAiConfigs] = useState<AiProviderConfig[]>([]);
+  const [aiConfigs, setAiConfigs, readAiConfigs] = useSyncedState<AiProviderConfig[]>([]);
   const [aiLogs, setAiLogs] = useState<AiUsageLog[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -80,30 +81,24 @@ export function useAiData({ client, tenantId, recordFailure }: AiDataDeps) {
     return () => {
       cancelado = true;
     };
-  }, [client, tenantId]);
+  }, [client, tenantId, setAiConfigs]);
 
   const updateAiConfig = useCallback(
     (id: string, patch: Partial<AiProviderConfig>) => {
       if (!tenantId) return;
-      let anterior: AiProviderConfig | undefined;
-
       const escrever = () => {
-        setAiConfigs(prev => {
-          anterior = prev.find(x => x.id === id);
-          if (!anterior) return prev;
-          return prev.map(x => (x.id === id ? { ...x, ...patch } : x));
-        });
-
+        const anterior = readAiConfigs().find(x => x.id === id);
         if (!anterior) return;
         const atualizado = { ...anterior, ...patch };
+        setAiConfigs(prev => prev.map(x => (x.id === id ? atualizado : x)));
 
         client
           .from('ai_provider_configs')
           .update(aiConfigToInsert(atualizado, tenantId))
           .eq('id', id)
           .then(({ error }) => {
-            if (!error || !anterior) return;
-            setAiConfigs(prev => prev.map(x => (x.id === id ? anterior! : x)));
+            if (!error) return;
+            setAiConfigs(prev => prev.map(x => (x.id === id ? anterior : x)));
             recordFailure({
               entity: 'Configuração de IA',
               operation: 'atualizar',
@@ -115,7 +110,7 @@ export function useAiData({ client, tenantId, recordFailure }: AiDataDeps) {
 
       escrever();
     },
-    [client, tenantId, recordFailure],
+    [client, tenantId, recordFailure, setAiConfigs, readAiConfigs],
   );
 
   const addAiConfig = useCallback(
@@ -142,7 +137,7 @@ export function useAiData({ client, tenantId, recordFailure }: AiDataDeps) {
 
       escrever();
     },
-    [client, tenantId, recordFailure],
+    [client, tenantId, recordFailure, setAiConfigs],
   );
 
   const addAiLog = useCallback(

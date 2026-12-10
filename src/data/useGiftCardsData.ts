@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { GiftCard } from '../types/database.types';
 import type { WriteFailure } from './useWriteFailures';
+import { useSyncedState } from './useSyncedState';
 import type { SupabaseLike } from './useTripsData';
 import type { RealtimeClientLike } from './useRealtimeTable';
 import { useRealtimeTable } from './useRealtimeTable';
@@ -16,7 +17,7 @@ export interface GiftCardsDataDeps {
 }
 
 export function useGiftCardsData({ client, tripId, recordFailure, realtime }: GiftCardsDataDeps) {
-  const [giftCards, setGiftCards] = useState<GiftCard[]>([]);
+  const [giftCards, setGiftCards, readGiftCards] = useSyncedState<GiftCard[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -46,7 +47,7 @@ export function useGiftCardsData({ client, tripId, recordFailure, realtime }: Gi
     return () => {
       cancelado = true;
     };
-  }, [client, tripId]);
+  }, [client, tripId, setGiftCards]);
 
   useRealtimeTable<GiftCardRow>({
     client: realtime ?? null,
@@ -96,36 +97,15 @@ export function useGiftCardsData({ client, tripId, recordFailure, realtime }: Gi
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setGiftCards],
   );
 
   const updateGiftCard = useCallback(
     (id: string, patch: Partial<GiftCard>) => {
-      let anterior: GiftCard | undefined;
-
       const escrever = () => {
-        setGiftCards(prev => {
-          anterior = prev.find(x => x.id === id);
-          if (!anterior) return prev;
-
-          const nominal = patch.nominal_value ?? anterior.nominal_value;
-          const paid = patch.paid_amount ?? anterior.paid_amount;
-          const cb = patch.cashback_pct ?? anterior.cashback_pct;
-          const financials = calculateGiftCardFinancials(nominal, paid, cb);
-
-          const atualizado: GiftCard = {
-            ...anterior,
-            ...patch,
-            cashback_amount: financials.cashbackAmount,
-            net_cost: financials.netCost,
-            effective_savings: financials.effectiveSavings,
-            effective_savings_pct: financials.effectiveSavingsPct,
-          };
-
-          return prev.map(x => (x.id === id ? atualizado : x));
-        });
-
+        const anterior = readGiftCards().find(x => x.id === id);
         if (!anterior) return;
+
         const nominal = patch.nominal_value ?? anterior.nominal_value;
         const paid = patch.paid_amount ?? anterior.paid_amount;
         const cb = patch.cashback_pct ?? anterior.cashback_pct;
@@ -140,13 +120,15 @@ export function useGiftCardsData({ client, tripId, recordFailure, realtime }: Gi
           effective_savings_pct: financials.effectiveSavingsPct,
         };
 
+        setGiftCards(prev => prev.map(x => (x.id === id ? atualizado : x)));
+
         client
           .from('gift_cards')
           .update(giftCardToInsert(atualizado))
           .eq('id', id)
           .then(({ error }) => {
-            if (!error || !anterior) return;
-            setGiftCards(prev => prev.map(x => (x.id === id ? anterior! : x)));
+            if (!error) return;
+            setGiftCards(prev => prev.map(x => (x.id === id ? anterior : x)));
             recordFailure({
               entity: 'Gift Card',
               operation: 'atualizar',
@@ -158,28 +140,23 @@ export function useGiftCardsData({ client, tripId, recordFailure, realtime }: Gi
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setGiftCards, readGiftCards],
   );
 
   const deleteGiftCard = useCallback(
     (id: string) => {
-      let removido: GiftCard | undefined;
-
       const escrever = () => {
-        setGiftCards(prev => {
-          removido = prev.find(x => x.id === id);
-          return prev.filter(x => x.id !== id);
-        });
-
+        const removido = readGiftCards().find(x => x.id === id);
         if (!removido) return;
+        setGiftCards(prev => prev.filter(x => x.id !== id));
 
         client
           .from('gift_cards')
           .delete()
           .eq('id', id)
           .then(({ error }) => {
-            if (!error || !removido) return;
-            setGiftCards(prev => [...prev, removido!]);
+            if (!error) return;
+            setGiftCards(prev => [...prev, removido]);
             recordFailure({
               entity: 'Gift Card',
               operation: 'excluir',
@@ -191,7 +168,7 @@ export function useGiftCardsData({ client, tripId, recordFailure, realtime }: Gi
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setGiftCards, readGiftCards],
   );
 
   return {

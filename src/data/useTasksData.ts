@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Task } from '../types/database.types';
 import type { WriteFailure } from './useWriteFailures';
+import { useSyncedState } from './useSyncedState';
 import type { SupabaseLike } from './useTripsData';
 import type { RealtimeClientLike } from './useRealtimeTable';
 import { useRealtimeTable } from './useRealtimeTable';
@@ -15,7 +16,7 @@ export interface TasksDataDeps {
 }
 
 export function useTasksData({ client, tripId, recordFailure, realtime }: TasksDataDeps) {
-  const [tasks, setTasks] = useState<Task[]>([]);
+  const [tasks, setTasks, readTasks] = useSyncedState<Task[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -45,7 +46,7 @@ export function useTasksData({ client, tripId, recordFailure, realtime }: TasksD
     return () => {
       cancelado = true;
     };
-  }, [client, tripId]);
+  }, [client, tripId, setTasks]);
 
   useRealtimeTable<TaskRow>({
     client: realtime ?? null,
@@ -87,30 +88,24 @@ export function useTasksData({ client, tripId, recordFailure, realtime }: TasksD
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setTasks],
   );
 
   const updateTask = useCallback(
     (id: string, patch: Partial<Task>) => {
-      let anterior: Task | undefined;
-
       const escrever = () => {
-        setTasks(prev => {
-          anterior = prev.find(x => x.id === id);
-          if (!anterior) return prev;
-          return prev.map(x => (x.id === id ? { ...x, ...patch } : x));
-        });
-
+        const anterior = readTasks().find(x => x.id === id);
         if (!anterior) return;
         const atualizado = { ...anterior, ...patch };
+        setTasks(prev => prev.map(x => (x.id === id ? atualizado : x)));
 
         client
           .from('tasks')
           .update(taskToInsert(atualizado))
           .eq('id', id)
           .then(({ error }) => {
-            if (!error || !anterior) return;
-            setTasks(prev => prev.map(x => (x.id === id ? anterior! : x)));
+            if (!error) return;
+            setTasks(prev => prev.map(x => (x.id === id ? anterior : x)));
             recordFailure({
               entity: 'Tarefa',
               operation: 'atualizar',
@@ -122,28 +117,23 @@ export function useTasksData({ client, tripId, recordFailure, realtime }: TasksD
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setTasks, readTasks],
   );
 
   const deleteTask = useCallback(
     (id: string) => {
-      let removido: Task | undefined;
-
       const escrever = () => {
-        setTasks(prev => {
-          removido = prev.find(x => x.id === id);
-          return prev.filter(x => x.id !== id);
-        });
-
+        const removido = readTasks().find(x => x.id === id);
         if (!removido) return;
+        setTasks(prev => prev.filter(x => x.id !== id));
 
         client
           .from('tasks')
           .delete()
           .eq('id', id)
           .then(({ error }) => {
-            if (!error || !removido) return;
-            setTasks(prev => [...prev, removido!]);
+            if (!error) return;
+            setTasks(prev => [...prev, removido]);
             recordFailure({
               entity: 'Tarefa',
               operation: 'excluir',
@@ -155,7 +145,7 @@ export function useTasksData({ client, tripId, recordFailure, realtime }: TasksD
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setTasks, readTasks],
   );
 
   const toggleTaskStatus = useCallback(

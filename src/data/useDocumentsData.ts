@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { DocumentFile } from '../types/database.types';
 import type { WriteFailure } from './useWriteFailures';
+import { useSyncedState } from './useSyncedState';
 import type { SupabaseLike } from './useTripsData';
 import type { RealtimeClientLike } from './useRealtimeTable';
 import { useRealtimeTable } from './useRealtimeTable';
@@ -15,7 +16,7 @@ export interface DocumentsDataDeps {
 }
 
 export function useDocumentsData({ client, tripId, recordFailure, realtime }: DocumentsDataDeps) {
-  const [documents, setDocuments] = useState<DocumentFile[]>([]);
+  const [documents, setDocuments, readDocuments] = useSyncedState<DocumentFile[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -45,7 +46,7 @@ export function useDocumentsData({ client, tripId, recordFailure, realtime }: Do
     return () => {
       cancelado = true;
     };
-  }, [client, tripId]);
+  }, [client, tripId, setDocuments]);
 
   useRealtimeTable<DocumentRow>({
     client: realtime ?? null,
@@ -91,28 +92,23 @@ export function useDocumentsData({ client, tripId, recordFailure, realtime }: Do
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setDocuments],
   );
 
   const deleteDocument = useCallback(
     (id: string) => {
-      let removido: DocumentFile | undefined;
-
       const escrever = () => {
-        setDocuments(prev => {
-          removido = prev.find(x => x.id === id);
-          return prev.filter(x => x.id !== id);
-        });
-
+        const removido = readDocuments().find(x => x.id === id);
         if (!removido) return;
+        setDocuments(prev => prev.filter(x => x.id !== id));
 
         client
           .from('documents')
           .delete()
           .eq('id', id)
           .then(({ error }) => {
-            if (!error || !removido) return;
-            setDocuments(prev => [...prev, removido!]);
+            if (!error) return;
+            setDocuments(prev => [...prev, removido]);
             recordFailure({
               entity: 'Documento',
               operation: 'excluir',
@@ -124,7 +120,7 @@ export function useDocumentsData({ client, tripId, recordFailure, realtime }: Do
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setDocuments, readDocuments],
   );
 
   return {

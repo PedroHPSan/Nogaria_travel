@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { LoyaltyAccount } from '../types/database.types';
 import type { WriteFailure } from './useWriteFailures';
+import { useSyncedState } from './useSyncedState';
 import type { SupabaseLike } from './useTripsData';
 import type { RealtimeClientLike } from './useRealtimeTable';
 import { useRealtimeTable } from './useRealtimeTable';
@@ -15,7 +16,7 @@ export interface LoyaltyDataDeps {
 }
 
 export function useLoyaltyData({ client, tripId, recordFailure, realtime }: LoyaltyDataDeps) {
-  const [loyaltyAccounts, setLoyaltyAccounts] = useState<LoyaltyAccount[]>([]);
+  const [loyaltyAccounts, setLoyaltyAccounts, readLoyaltyAccounts] = useSyncedState<LoyaltyAccount[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -45,7 +46,7 @@ export function useLoyaltyData({ client, tripId, recordFailure, realtime }: Loya
     return () => {
       cancelado = true;
     };
-  }, [client, tripId]);
+  }, [client, tripId, setLoyaltyAccounts]);
 
   useRealtimeTable<LoyaltyAccountRow>({
     client: realtime ?? null,
@@ -87,30 +88,24 @@ export function useLoyaltyData({ client, tripId, recordFailure, realtime }: Loya
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setLoyaltyAccounts],
   );
 
   const updateLoyaltyAccount = useCallback(
     (id: string, patch: Partial<LoyaltyAccount>) => {
-      let anterior: LoyaltyAccount | undefined;
-
       const escrever = () => {
-        setLoyaltyAccounts(prev => {
-          anterior = prev.find(x => x.id === id);
-          if (!anterior) return prev;
-          return prev.map(x => (x.id === id ? { ...x, ...patch } : x));
-        });
-
+        const anterior = readLoyaltyAccounts().find(x => x.id === id);
         if (!anterior) return;
         const atualizado = { ...anterior, ...patch };
+        setLoyaltyAccounts(prev => prev.map(x => (x.id === id ? atualizado : x)));
 
         client
           .from('loyalty_accounts')
           .update(loyaltyToInsert(atualizado))
           .eq('id', id)
           .then(({ error }) => {
-            if (!error || !anterior) return;
-            setLoyaltyAccounts(prev => prev.map(x => (x.id === id ? anterior! : x)));
+            if (!error) return;
+            setLoyaltyAccounts(prev => prev.map(x => (x.id === id ? anterior : x)));
             recordFailure({
               entity: 'Conta de Fidelidade',
               operation: 'atualizar',
@@ -122,28 +117,23 @@ export function useLoyaltyData({ client, tripId, recordFailure, realtime }: Loya
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setLoyaltyAccounts, readLoyaltyAccounts],
   );
 
   const deleteLoyaltyAccount = useCallback(
     (id: string) => {
-      let removido: LoyaltyAccount | undefined;
-
       const escrever = () => {
-        setLoyaltyAccounts(prev => {
-          removido = prev.find(x => x.id === id);
-          return prev.filter(x => x.id !== id);
-        });
-
+        const removido = readLoyaltyAccounts().find(x => x.id === id);
         if (!removido) return;
+        setLoyaltyAccounts(prev => prev.filter(x => x.id !== id));
 
         client
           .from('loyalty_accounts')
           .delete()
           .eq('id', id)
           .then(({ error }) => {
-            if (!error || !removido) return;
-            setLoyaltyAccounts(prev => [...prev, removido!]);
+            if (!error) return;
+            setLoyaltyAccounts(prev => [...prev, removido]);
             recordFailure({
               entity: 'Conta de Fidelidade',
               operation: 'excluir',
@@ -155,7 +145,7 @@ export function useLoyaltyData({ client, tripId, recordFailure, realtime }: Loya
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setLoyaltyAccounts, readLoyaltyAccounts],
   );
 
   return {

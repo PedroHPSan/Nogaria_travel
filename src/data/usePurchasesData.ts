@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { PurchaseItem } from '../types/database.types';
 import type { WriteFailure } from './useWriteFailures';
+import { useSyncedState } from './useSyncedState';
 import type { SupabaseLike } from './useTripsData';
 import type { RealtimeClientLike } from './useRealtimeTable';
 import { useRealtimeTable } from './useRealtimeTable';
@@ -15,7 +16,7 @@ export interface PurchasesDataDeps {
 }
 
 export function usePurchasesData({ client, tripId, recordFailure, realtime }: PurchasesDataDeps) {
-  const [purchases, setPurchases] = useState<PurchaseItem[]>([]);
+  const [purchases, setPurchases, readPurchases] = useSyncedState<PurchaseItem[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -45,7 +46,7 @@ export function usePurchasesData({ client, tripId, recordFailure, realtime }: Pu
     return () => {
       cancelado = true;
     };
-  }, [client, tripId]);
+  }, [client, tripId, setPurchases]);
 
   useRealtimeTable<PurchaseItemRow>({
     client: realtime ?? null,
@@ -87,30 +88,24 @@ export function usePurchasesData({ client, tripId, recordFailure, realtime }: Pu
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setPurchases],
   );
 
   const updatePurchase = useCallback(
     (id: string, patch: Partial<PurchaseItem>) => {
-      let anterior: PurchaseItem | undefined;
-
       const escrever = () => {
-        setPurchases(prev => {
-          anterior = prev.find(x => x.id === id);
-          if (!anterior) return prev;
-          return prev.map(x => (x.id === id ? { ...x, ...patch } : x));
-        });
-
+        const anterior = readPurchases().find(x => x.id === id);
         if (!anterior) return;
         const atualizado = { ...anterior, ...patch };
+        setPurchases(prev => prev.map(x => (x.id === id ? atualizado : x)));
 
         client
           .from('purchase_items')
           .update(purchaseItemToInsert(atualizado))
           .eq('id', id)
           .then(({ error }) => {
-            if (!error || !anterior) return;
-            setPurchases(prev => prev.map(x => (x.id === id ? anterior! : x)));
+            if (!error) return;
+            setPurchases(prev => prev.map(x => (x.id === id ? anterior : x)));
             recordFailure({
               entity: 'Item de compra',
               operation: 'atualizar',
@@ -122,28 +117,23 @@ export function usePurchasesData({ client, tripId, recordFailure, realtime }: Pu
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setPurchases, readPurchases],
   );
 
   const deletePurchase = useCallback(
     (id: string) => {
-      let removido: PurchaseItem | undefined;
-
       const escrever = () => {
-        setPurchases(prev => {
-          removido = prev.find(x => x.id === id);
-          return prev.filter(x => x.id !== id);
-        });
-
+        const removido = readPurchases().find(x => x.id === id);
         if (!removido) return;
+        setPurchases(prev => prev.filter(x => x.id !== id));
 
         client
           .from('purchase_items')
           .delete()
           .eq('id', id)
           .then(({ error }) => {
-            if (!error || !removido) return;
-            setPurchases(prev => [...prev, removido!]);
+            if (!error) return;
+            setPurchases(prev => [...prev, removido]);
             recordFailure({
               entity: 'Item de compra',
               operation: 'excluir',
@@ -155,7 +145,7 @@ export function usePurchasesData({ client, tripId, recordFailure, realtime }: Pu
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setPurchases, readPurchases],
   );
 
   const markPurchaseBought = useCallback(

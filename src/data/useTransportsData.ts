@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { TransportReservation } from '../types/database.types';
 import type { WriteFailure } from './useWriteFailures';
+import { useSyncedState } from './useSyncedState';
 import type { SupabaseLike } from './useTripsData';
 import type { RealtimeClientLike } from './useRealtimeTable';
 import { useRealtimeTable } from './useRealtimeTable';
@@ -15,7 +16,7 @@ export interface TransportsDataDeps {
 }
 
 export function useTransportsData({ client, tripId, recordFailure, realtime }: TransportsDataDeps) {
-  const [transports, setTransports] = useState<TransportReservation[]>([]);
+  const [transports, setTransports, readTransports] = useSyncedState<TransportReservation[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -45,7 +46,7 @@ export function useTransportsData({ client, tripId, recordFailure, realtime }: T
     return () => {
       cancelado = true;
     };
-  }, [client, tripId]);
+  }, [client, tripId, setTransports]);
 
   useRealtimeTable<TransportReservationRow>({
     client: realtime ?? null,
@@ -87,30 +88,24 @@ export function useTransportsData({ client, tripId, recordFailure, realtime }: T
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setTransports],
   );
 
   const updateTransport = useCallback(
     (id: string, patch: Partial<TransportReservation>) => {
-      let anterior: TransportReservation | undefined;
-
       const escrever = () => {
-        setTransports(prev => {
-          anterior = prev.find(x => x.id === id);
-          if (!anterior) return prev;
-          return prev.map(x => (x.id === id ? { ...x, ...patch } : x));
-        });
-
+        const anterior = readTransports().find(x => x.id === id);
         if (!anterior) return;
         const atualizado = { ...anterior, ...patch };
+        setTransports(prev => prev.map(x => (x.id === id ? atualizado : x)));
 
         client
           .from('transport_reservations')
           .update(transportToInsert(atualizado))
           .eq('id', id)
           .then(({ error }) => {
-            if (!error || !anterior) return;
-            setTransports(prev => prev.map(x => (x.id === id ? anterior! : x)));
+            if (!error) return;
+            setTransports(prev => prev.map(x => (x.id === id ? anterior : x)));
             recordFailure({
               entity: 'Transporte',
               operation: 'atualizar',
@@ -122,28 +117,23 @@ export function useTransportsData({ client, tripId, recordFailure, realtime }: T
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setTransports, readTransports],
   );
 
   const deleteTransport = useCallback(
     (id: string) => {
-      let removido: TransportReservation | undefined;
-
       const escrever = () => {
-        setTransports(prev => {
-          removido = prev.find(x => x.id === id);
-          return prev.filter(x => x.id !== id);
-        });
-
+        const removido = readTransports().find(x => x.id === id);
         if (!removido) return;
+        setTransports(prev => prev.filter(x => x.id !== id));
 
         client
           .from('transport_reservations')
           .delete()
           .eq('id', id)
           .then(({ error }) => {
-            if (!error || !removido) return;
-            setTransports(prev => [...prev, removido!]);
+            if (!error) return;
+            setTransports(prev => [...prev, removido]);
             recordFailure({
               entity: 'Transporte',
               operation: 'excluir',
@@ -155,7 +145,7 @@ export function useTransportsData({ client, tripId, recordFailure, realtime }: T
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setTransports, readTransports],
   );
 
   return {
