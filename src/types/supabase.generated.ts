@@ -2275,7 +2275,10 @@ export type Database = {
           tenant_id: string
         }[]
       }
-      release_ai_quota: { Args: { p_reservation_id: string }; Returns: undefined }
+      release_ai_quota: {
+        Args: { p_reservation_id: string }
+        Returns: undefined
+      }
       reserve_ai_quota: {
         Args: {
           p_daily_token_limit: number
