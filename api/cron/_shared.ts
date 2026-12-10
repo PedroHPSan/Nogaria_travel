@@ -22,9 +22,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
  */
 
 // Teto da chamada à edge function: sem ele, uma function travada no Supabase
-// prende esta Vercel Function até o maxDuration da plataforma (minutos de
-// cobrança por nada). Estourado, o catch abaixo responde 502 com o motivo.
-const UPSTREAM_TIMEOUT_MS = 25_000;
+// prende esta Vercel Function até o maxDuration da plataforma. Estourado, o
+// catch abaixo responde 502 com o motivo.
+// Logo abaixo do maxDuration padrão (300s; vercel.json não define outro), e não
+// 25s: daily-digest, activity-reminders e trip-broadcasts mandam WhatsApp em
+// série por destinatário (até 5s cada). Cortar cedo poderia interromper uma
+// rodada no meio — aviso reservado e não enviado não é refeito.
+const UPSTREAM_TIMEOUT_MS = 280_000;
 
 function isAuthorized(req: IncomingMessage): boolean {
   const expected = process.env.CRON_SECRET;
