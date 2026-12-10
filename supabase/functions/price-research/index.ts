@@ -1,14 +1,12 @@
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 import { buildCorsHeaders, jsonWithCors, mapSafeAiErrorToResponse } from '../_shared/cors.ts';
-import { checkTenantAiQuotaAtomic, estimateCostUsd } from '../_shared/aiProvider.ts';
+import { checkTenantAiQuotaAtomic } from '../_shared/aiProvider.ts';
 import { evaluateUserMessageSecurity } from '../_shared/aiSecurityGuard.ts';
+import { recordAiUsage } from '../_shared/aiUsage.ts';
 import { searchPrices } from './gemini.ts';
+import { handlePriceResearch } from './handler.ts';
 import {
   ALLOWED_MARKETS,
-  DEFAULT_AI_MODEL,
-  DEFAULT_FREE_TIER_DAILY_REQUESTS,
-  DEFAULT_FREE_TIER_DAILY_TOKENS,
-  DEFAULT_FREE_TIER_RPM_LIMIT,
   MAX_BRAND_LENGTH,
   MAX_DESTINATION_LENGTH,
   MAX_MARKETS,
@@ -120,96 +118,16 @@ Deno.serve(async (request) => {
       }
     }
 
-    const { data: trip } = await supabase
-      .from('trips')
-      .select('id, tenant_id')
-      .eq('id', body.trip_id)
-      .maybeSingle();
-
-    if (!trip) {
-      return jsonWithCors({ error: 'Viagem não encontrada ou sem acesso.' }, corsHeaders, 404);
-    }
-    const tenantId = trip.tenant_id;
-
-    const now = new Date();
-    const { data: config } = await supabase
-      .from('ai_provider_configs')
-      .select('*')
-      .eq('tenant_id', tenantId)
-      .eq('provider', 'gemini')
-      .eq('is_active', true)
-      .order('is_default', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    // ALLOWLIST, não blocklist (alinhado com _shared/gemini.ts::resolveGeminiModel):
-    // model_name é texto livre na UI, e qualquer coisa fora do único modelo que
-    // este módulo sabe operar (generationConfig muda por geração) cai no default —
-    // inclusive uma config antiga salva como 'gemini-3.5-flash'.
-    let modelName = String(config?.model_name ?? '').trim();
-    if (modelName !== DEFAULT_AI_MODEL) {
-      modelName = DEFAULT_AI_MODEL;
-    }
-    const modelTemperature = Number(config?.temperature ?? 0.2);
-
-    const guardrail = await checkTenantAiQuotaAtomic(supabase, {
-      tenantId,
-      rpmLimit: DEFAULT_FREE_TIER_RPM_LIMIT,
-      rpdLimit: DEFAULT_FREE_TIER_DAILY_REQUESTS,
-      dailyTokenLimit: (config?.daily_token_limit as number | string | null | undefined) ?? DEFAULT_FREE_TIER_DAILY_TOKENS,
-      monthlyBudgetUsd: config?.monthly_budget_usd as number | string | null | undefined,
-    }, now);
-    if (!guardrail.allowed) {
-      return jsonWithCors(
-        guardrail.httpStatus === 503 ? { error: guardrail.message } : { error: guardrail.message, code: guardrail.reason },
-        corsHeaders,
-        guardrail.httpStatus,
-      );
-    }
-
-    const apiKey = Deno.env.get('GEMINI_API_KEY');
-    if (!apiKey) return jsonWithCors({ error: 'GEMINI_API_KEY não configurada nas secrets do Supabase.' }, corsHeaders, 500);
-
-    const started = Date.now();
-    const result = await searchPrices(body, apiKey, modelName, modelTemperature);
-    const elapsed = Date.now() - started;
-
-    const cost = estimateCostUsd(modelName, { tokensIn: result.tokensIn, tokensOut: result.tokensOut });
-
-    const { error: usageInsertError } = await supabase.from('ai_usage_logs').insert({
-      tenant_id: tenantId,
-      user_name: user.email ?? user.id,
-      function_name: 'price_research',
-      provider: 'gemini',
-      model: modelName,
-      tokens_input: result.tokensIn,
-      tokens_output: result.tokensOut,
-      estimated_cost_usd: Number(cost.toFixed(6)),
-      timestamp: new Date().toISOString(),
-    });
-
-    if (usageInsertError) {
-      // The daily-token and monthly-budget checks above derive their counters entirely by
-      // re-reading this table, so a silently failed insert switches off the only guardrail
-      // against runaway spend. The Gemini call has already happened and cost money by this
-      // point, so we still return the (already-paid-for) candidates — discarding them would
-      // waste the spend without fixing the accounting gap — but we log the failure server-side
-      // and tell the caller usage accounting is degraded via `usage.logged`.
-      console.error(
-        `[price-research] Falha ao registrar uso em ai_usage_logs (tenant ${tenantId}): ${usageInsertError.message}`,
-      );
-    }
-
-    return jsonWithCors({
-      candidates: result.candidates,
-      usage: {
-        tokens_in: result.tokensIn,
-        tokens_out: result.tokensOut,
-        cost_usd: Number(cost.toFixed(6)),
-        elapsed_ms: elapsed,
-        logged: !usageInsertError,
+    return await handlePriceResearch(
+      { supabase, userId: user.id, body, corsHeaders },
+      {
+        checkQuota: checkTenantAiQuotaAtomic,
+        search: searchPrices,
+        recordUsage: recordAiUsage,
+        geminiApiKey: Deno.env.get('GEMINI_API_KEY') ?? null,
+        now: () => new Date(),
       },
-    }, corsHeaders);
+    );
   } catch (error) {
     console.error('[price-research] Erro interno inesperado:', error);
     return mapSafeAiErrorToResponse(error, corsHeaders);

@@ -14,6 +14,7 @@ import {
   estimateCostUsd,
 } from '../_shared/aiProvider.ts';
 import { evaluateUserMessageSecurity, sanitizeChatHistory } from '../_shared/aiSecurityGuard.ts';
+import { recordAiUsage } from '../_shared/aiUsage.ts';
 import { createToolExecutor, TOOL_DECLARATIONS } from '../_shared/tripTools.ts';
 import { localDateIso, type ParticipantRow } from '../_shared/tripContext.ts';
 
@@ -254,24 +255,22 @@ Deno.serve(async request => {
     const totalTokensOut = usage.tokensOut + extraTokensOut;
     const totalCostUsd = Number((costUsd + extraCostUsd).toFixed(6));
 
-    const { error: logErr } = await supabase.from('ai_usage_logs').insert({
-      tenant_id: trip.tenant_id,
-      user_name: user.email ?? user.id,
-      function_name: 'copilot_web',
+    // Via RPC, não insert direto: a RLS de ai_usage_logs barra `viewer`, que
+    // usa o copiloto em modo leitura e precisa contar na cota do tenant (#119).
+    // A resposta já foi gerada e vai ser devolvida de qualquer forma — falha
+    // de registro é logada dentro de recordAiUsage, não descarta a resposta.
+    await recordAiUsage(supabase, {
+      tenantId: trip.tenant_id,
+      functionName: 'copilot_web',
       provider,
       model,
-      tokens_input: totalTokensIn,
-      tokens_output: totalTokensOut,
-      estimated_cost_usd: totalCostUsd,
-      timestamp: new Date().toISOString(),
-      latency_ms: elapsed,
-      tool_rounds: usage.toolRounds,
-      tools_called: usage.toolsCalled.join(','),
+      tokensIn: totalTokensIn,
+      tokensOut: totalTokensOut,
+      costUsd: totalCostUsd,
+      latencyMs: elapsed,
+      toolRounds: usage.toolRounds,
+      toolsCalled: usage.toolsCalled,
     });
-    // A resposta já foi gerada e vai ser devolvida de qualquer forma — falha
-    // de telemetria é observabilidade degradada, não motivo pra descartar
-    // uma resposta que já saiu certa (mesmo racional do whatsapp-webhook).
-    if (logErr) console.error(`[copilot-chat] Falha ao registrar telemetria: ${logErr.message}`);
 
     return jsonWithCors({
       text,

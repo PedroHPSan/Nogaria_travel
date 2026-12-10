@@ -2221,6 +2221,21 @@ export type Database = {
           tenant_name: string
         }[]
       }
+      log_ai_usage: {
+        Args: {
+          p_estimated_cost_usd: number
+          p_function_name: string
+          p_latency_ms?: number
+          p_model: string
+          p_provider: string
+          p_tenant_id: string
+          p_tokens_input: number
+          p_tokens_output: number
+          p_tool_rounds?: number
+          p_tools_called?: string
+        }
+        Returns: string
+      }
       plan_message_quota: { Args: { p_plan: string }; Returns: number }
       purge_expired_whatsapp_data: {
         Args: never
