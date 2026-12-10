@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react';
 import { AccommodationModal } from './AccommodationModal';
 import type { Participant } from '../../types/database.types';
 
@@ -329,21 +329,87 @@ describe('AccommodationModal — BRL vs EUR com cotação na data da compra', ()
       expect(onSave.mock.calls[0][0]).toMatchObject({ purchase_date: '2026-08-14', fx_rate_used: 6.142 });
     });
 
-    it('busca que falha libera o Salvar sem travar a cotação de hoje como histórica', async () => {
-      const busca = deferred<typeof PTAX_EUR>();
+    // A busca real nunca rejeita: sem PTAX nem mercado ela devolve a constante de
+    // referência com source 'default'. A rejeição fica coberta porque a busca é injetada.
+    const REFERENCIA_EUR = { rate: 6.18, base: 'EUR', target: 'BRL', lastUpdated: '2026-08-14', source: 'default' } as const;
+    it.each([
+      ['devolve a cotação de referência (source default)', (busca: ReturnType<typeof deferred<unknown>>) => busca.resolve(REFERENCIA_EUR)],
+      ['rejeita', (busca: ReturnType<typeof deferred<unknown>>) => busca.reject(new Error('rede'))],
+    ])('busca que %s libera o Salvar sem travar cotação nenhuma como histórica', async (_caso, terminar) => {
+      const busca = deferred<unknown>();
       const lookup = vi.fn().mockReturnValue(busca.promise);
       const { onSave, fill, setPurchaseDate, saveButton } = renderEuroModal(lookup);
 
       fill();
       setPurchaseDate('2026-08-14');
-      busca.reject(new Error('rede'));
+      terminar(busca);
       await waitFor(() => expect(saveButton().disabled).toBe(false));
+      expect(screen.getByText(/Cotação do dia da compra não encontrada/i)).toBeDefined();
 
       fireEvent.click(saveButton());
       expect(onSave).toHaveBeenCalledTimes(1);
       expect(onSave.mock.calls[0][0].purchase_date).toBe('2026-08-14');
       expect(onSave.mock.calls[0][0].fx_rate_used).toBeUndefined();
       expect(onSave.mock.calls[0][0].amount_brl).toBeUndefined();
+    });
+
+    it('cotação de mercado da data (Frankfurter) ainda vale como trava', async () => {
+      const lookup = vi.fn().mockResolvedValue({ ...PTAX_EUR, rate: 6.15, source: 'market' });
+      const { onSave, fill, setPurchaseDate, saveButton } = renderEuroModal(lookup);
+
+      fill();
+      setPurchaseDate('2026-08-14');
+      await waitFor(() => expect(saveButton().disabled).toBe(false));
+
+      fireEvent.click(saveButton());
+      expect(onSave.mock.calls[0][0]).toMatchObject({ purchase_date: '2026-08-14', fx_rate_used: 6.15 });
+    });
+
+    it('busca que não responde libera o Salvar no teto de tempo, sem trava', async () => {
+      vi.useFakeTimers();
+      try {
+        const lookup = vi.fn().mockReturnValue(new Promise(() => {}));
+        const { onSave, fill, setPurchaseDate, saveButton } = renderEuroModal(lookup);
+
+        fill();
+        setPurchaseDate('2026-08-14');
+        expect(saveButton().disabled).toBe(true);
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(19_999);
+        });
+        expect(saveButton().disabled).toBe(true);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1);
+        });
+        expect(saveButton().disabled).toBe(false);
+
+        fireEvent.click(saveButton());
+        expect(onSave.mock.calls[0][0].purchase_date).toBe('2026-08-14');
+        expect(onSave.mock.calls[0][0].fx_rate_used).toBeUndefined();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('cotação digitada durante a busca libera o Salvar e não é sobrescrita pelo resultado', async () => {
+      const busca = deferred<typeof PTAX_EUR>();
+      const lookup = vi.fn().mockReturnValue(busca.promise);
+      const { onSave, view, fill, setPurchaseDate, saveButton } = renderEuroModal(lookup);
+
+      fill();
+      setPurchaseDate('2026-08-14');
+      const rateInput = view.container.querySelectorAll('input[type="number"]')[3];
+      fireEvent.change(rateInput, { target: { value: '6.05' } });
+      expect(saveButton().disabled).toBe(false);
+
+      busca.resolve(PTAX_EUR);
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      fireEvent.click(saveButton());
+      expect(onSave.mock.calls[0][0]).toMatchObject({ purchase_date: '2026-08-14', fx_rate_used: 6.05 });
     });
 
     it('cotação digitada à mão vale como trava mesmo sem a busca', async () => {

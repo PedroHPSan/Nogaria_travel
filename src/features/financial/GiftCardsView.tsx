@@ -3,7 +3,7 @@ import { useTrip } from '../../context/TripContext';
 import { GiftCardModal } from '../../components/modals/GiftCardModal';
 import { LoyaltyModal } from '../../components/modals/LoyaltyModal';
 import { calculateGiftCardPortfolioSavings } from '../../services/giftCardCalculator';
-import { formatRecordAmount } from '../../services/exchangeRateService';
+import { formatRecordAmount, toUsdConverter } from '../../services/exchangeRateService';
 import { ViewHeader } from '../../components/ui/ViewHeader';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { SubTabs } from '../../components/ui/SubTabs';
@@ -30,7 +30,9 @@ export const GiftCardsView: React.FC = () => {
     updateLoyaltyAccount,
     deleteLoyaltyAccount,
     formatAmount,
-    currency
+    currency,
+    exchangeRate,
+    eurExchangeRate
   } = useTrip();
 
 
@@ -48,7 +50,7 @@ export const GiftCardsView: React.FC = () => {
 
   // Gift card summary calculations
   const { totalNominal, totalNetCost, totalSavings, avgSavingsPct } =
-    calculateGiftCardPortfolioSavings(tripGiftCards);
+    calculateGiftCardPortfolioSavings(tripGiftCards, toUsdConverter(exchangeRate, eurExchangeRate));
 
 
   // Gift Card Triggers

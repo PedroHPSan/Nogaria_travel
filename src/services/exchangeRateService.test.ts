@@ -12,6 +12,7 @@ import {
   computeAccommodationFinancials,
   inferDefaultCurrencyFromDestination,
   setCachedRate,
+  FX_FETCH_TIMEOUT_MS,
   type ExchangeRateClient,
 } from './exchangeRateService';
 
@@ -163,6 +164,32 @@ describe('exchangeRateService', () => {
 
       const res = await fetchHistoricalExchangeRate('EUR', '2026-08-15');
       expect(res).toMatchObject({ rate: 6.195, base: 'EUR', source: 'market', lastUpdated: '2026-08-14' });
+    });
+
+    it('BCB que não responde é abortado no teto e a busca segue para o Frankfurter', async () => {
+      vi.useFakeTimers();
+      try {
+        // Primeira chamada (BCB) só termina quando o sinal aborta, como um fetch real pendurado.
+        const hangingUntilAbort = (_url: string, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+          });
+        global.fetch = vi
+          .fn()
+          .mockImplementationOnce(hangingUntilAbort)
+          .mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({ date: '2026-08-14', rates: { BRL: 6.195 } }),
+          } as Response);
+
+        const pending = fetchHistoricalExchangeRate('EUR', '2026-08-15');
+        await vi.advanceTimersByTimeAsync(FX_FETCH_TIMEOUT_MS);
+
+        await expect(pending).resolves.toMatchObject({ rate: 6.195, source: 'market' });
+        expect(vi.mocked(global.fetch)).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('busca par EUR-BRL ao vivo independente do cache USD-BRL', async () => {

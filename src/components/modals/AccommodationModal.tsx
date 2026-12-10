@@ -19,6 +19,28 @@ const ACCOMMODATION_STATUS_OPTIONS: readonly Accommodation['status'][] = ['confi
 
 const CHECK_IN_TIME = '15:00';
 const CHECK_OUT_TIME = '11:00';
+/**
+ * Teto da busca histórica inteira (Supabase + BCB + Frankfurter). O Salvar espera a
+ * busca, e a consulta ao banco não tem teto próprio; fica acima da soma dos tetos HTTP
+ * para não descartar uma resposta boa do último fallback.
+ */
+const HISTORICAL_LOOKUP_TIMEOUT_MS = 20_000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Busca de cotação passou de ${ms} ms`)), ms);
+    promise.then(
+      value => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err: unknown) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
 
 /**
  * O banco guarda check-in/out como `date` (aaaa-mm-dd), mas o campo é datetime-local:
@@ -175,19 +197,33 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
     lookupSeqRef.current += 1;
   };
 
+  /** Cotação digitada (ex.: do extrato) vence a busca em andamento, que é descartada. */
+  const handleManualFxRate = (rate: number) => {
+    cancelRateLookup();
+    setPricing(prev => ({ ...prev, fxRateUsed: rate, fxRateConfirmed: true, fxLookupLoading: false }));
+  };
+
   const fetchRateFor = async (foreignCurrency: ForeignCurrency, dateIso: string) => {
     if (!dateIso || !lookupHistoricalRate) return;
     const seq = ++lookupSeqRef.current;
     setPricing(prev => ({ ...prev, fxLookupLoading: true, fxRateConfirmed: false }));
     let info: ExchangeRateInfo;
     try {
-      info = await lookupHistoricalRate(foreignCurrency, dateIso);
+      info = await withTimeout(lookupHistoricalRate(foreignCurrency, dateIso), HISTORICAL_LOOKUP_TIMEOUT_MS);
     } catch {
-      // Sem cotação da data: libera o Salvar, mas não trava a de hoje como histórica.
+      // Falha ou estouro do teto: libera o Salvar sem travar a de hoje como histórica;
+      // o aviso de "cotação não encontrada" na seção de preço é o retorno ao usuário.
       if (seq === lookupSeqRef.current) setPricing(prev => ({ ...prev, fxLookupLoading: false }));
       return;
     }
     if (seq !== lookupSeqRef.current) return;
+
+    // A busca nunca rejeita quando tudo falha: devolve a constante de referência com
+    // source 'default', que não é a cotação de dia nenhum e não pode virar trava.
+    if (info.source === 'default') {
+      setPricing(prev => ({ ...prev, fxLookupLoading: false, fxRateConfirmed: false, fxLookupLabel: null }));
+      return;
+    }
 
     const sourceLabel = info.source === 'ptax' ? 'PTAX BCB' : info.source === 'market' ? 'Mercado' : 'Referência';
     setPricing(prev => ({
@@ -405,6 +441,7 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
           status={status}
           spotRates={spotRates}
           onPatch={patch => setPricing(prev => ({ ...prev, ...patch }))}
+          onManualFxRate={handleManualFxRate}
           onChangeCurrency={handleChangeCurrency}
           onChangePurchaseDate={handleChangePurchaseDate}
           onChangePaymentMethod={handleChangePaymentMethod}

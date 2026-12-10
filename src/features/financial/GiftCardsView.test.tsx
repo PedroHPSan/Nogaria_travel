@@ -21,6 +21,8 @@ vi.mock('../../context/TripContext', () => ({
     // Exibição em Euro com dólar a 5,50 e euro a 6,20: US$ 100 vira € 88,71.
     formatAmount: (usd: number) => formatCurrencyValue(usd, 'EUR', 5.5, 6.2),
     currency: 'EUR',
+    exchangeRate: 5.5,
+    eurExchangeRate: 6.2,
   }),
 }));
 
@@ -71,5 +73,31 @@ describe('GiftCardsView — valores do cartão na moeda do cartão', () => {
 
     const card = within(cardFor('Disney'));
     expect(card.getAllByText('€ 88,71')).toHaveLength(2);
+  });
+});
+
+function summaryValue(label: string) {
+  return screen.getByText(label).nextElementSibling?.textContent;
+}
+
+describe('GiftCardsView — resumo da carteira converte cada cartão antes de somar', () => {
+  it('um só cartão em Euro: o resumo bate com o valor do cartão', () => {
+    giftCards.push({ ...baseCard });
+    render(<GiftCardsView />);
+
+    expect(summaryValue('Valor Nominal Total')).toBe('€ 100,00');
+    expect(summaryValue('Custo Real Pago')).toBe('€ 90,00');
+    expect(screen.getByText(/10\.0% economizados/)).toBeDefined();
+  });
+
+  it('carteira com Euro e dólar soma em USD pela cotação de cada moeda', () => {
+    // € 100 = US$ 112,7272… (100 × 6,20 / 5,50); somado ao cartão de US$ 100 e
+    // exibido em Euro: 212,7272… × 5,50 / 6,20 = € 188,71.
+    giftCards.push({ ...baseCard }, { ...baseCard, id: 'gc-2', currency: 'USD', store_brand: 'Disney' });
+    render(<GiftCardsView />);
+
+    expect(summaryValue('Valor Nominal Total')).toBe('€ 188,71');
+    expect(summaryValue('Custo Real Pago')).toBe('€ 169,84');
+    expect(screen.getByText(/10\.0% economizados/)).toBeDefined();
   });
 });
