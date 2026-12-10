@@ -313,9 +313,7 @@ async function dispatchDueActivityReminders(
       minutesUntil: reminder.minutesUntil,
       child: childInfo,
     });
-    const itemPartIds = Array.isArray((reminder.item as { participant_ids?: unknown }).participant_ids)
-      ? ((reminder.item as { participant_ids: string[] }).participant_ids)
-      : [];
+    const itemPartIds = Array.isArray(reminder.item.participant_ids) ? reminder.item.participant_ids : [];
     const targetRecipients = itemPartIds.length > 0 ? recipients.filter(r => itemPartIds.includes(r.id)) : recipients;
 
     for (const recipient of targetRecipients) {

@@ -18,6 +18,8 @@ export interface ReminderCandidate {
   reminder_minutes_before: number | null;
   /** "Chegue N minutos antes" — já existente para shows. */
   recommended_arrival_min_before: number | null;
+  /** Participantes do item; vazio/ausente = todos os destinatários. */
+  participant_ids?: string[] | null;
 }
 
 export interface DueReminder {

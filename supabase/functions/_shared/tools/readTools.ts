@@ -13,7 +13,7 @@ import {
 } from '../maps.ts';
 import { computeBalances } from '../balances.ts';
 import { fetchDailyWeather } from '../weather.ts';
-import { fetchParkDayStatus } from '../parkStatus.ts';
+import { fetchParkDayStatus, type MinimalSupabaseClient } from '../parkStatus.ts';
 import { sanitizeUntrustedText, wrapUntrustedBlock } from '../aiSecurityGuard.ts';
 import { MAX_FLIGHT_ROWS, MAX_ROWS, type ToolContext, type ToolHandler } from './types.ts';
 import {
@@ -383,7 +383,7 @@ async function handleGetDayConditions(ctx: ToolContext, args: Record<string, unk
   const [weather, parkStatus, pendingCount] = await Promise.all([
     trip?.destination_main ? fetchDailyWeather({ destination: trip.destination_main, dateIso: date, timeZone: ctx.timeZone }) : Promise.resolve(null),
     predominantPark
-      ? fetchParkDayStatus(ctx.supabase, {
+      ? fetchParkDayStatus(ctx.supabase as unknown as MinimalSupabaseClient, {
           park: predominantPark,
           dateIso: date,
           items: dayItems.map(i => ({ id: i.id, title: i.title, external_entity_id: i.external_entity_id })),
