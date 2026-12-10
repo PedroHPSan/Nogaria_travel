@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   makeDefaultAssumptions,
+  migrateStoredAssumptions,
   salesTaxPct,
   validateAssumptions,
 } from './purchaseAssumptions';
@@ -23,6 +24,18 @@ describe('makeDefaultAssumptions', () => {
 
   it('declara a referência legal, para que a premissa nunca fique implícita', () => {
     expect(base.legal_reference).toBeTruthy();
+  });
+});
+
+describe('migrateStoredAssumptions', () => {
+  it('troca o IOF antigo de 3,38 salvo no aparelho pelo default de 3,5', () => {
+    const saved = { ...base, card_iof_pct: 3.38, card_spread_pct: 4, usd_brl_rate: 6.1 };
+    expect(migrateStoredAssumptions(saved)).toEqual({ ...saved, card_iof_pct: 3.5 });
+  });
+
+  it.each([3.5, 0, 4])('preserva o IOF %s escolhido pelo usuário', (pct) => {
+    const saved = { ...base, card_iof_pct: pct };
+    expect(migrateStoredAssumptions(saved)).toBe(saved);
   });
 });
 

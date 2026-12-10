@@ -25,6 +25,23 @@ const DEFAULT_SALES_TAX_BY_STATE: Record<string, number> = {
  */
 export const DEFAULT_CARD_IOF_PCT = round2(IOF_RATE_BY_PAYMENT_METHOD.international_card * 100);
 
+/**
+ * Alíquota de IOF do cartão anterior ao Decreto 12.499/2025, que era o default
+ * gravado no localStorage de toda viagem já aberta antes da correção.
+ */
+const LEGACY_CARD_IOF_PCT = 3.38;
+
+/**
+ * Premissas salvas têm precedência sobre o default, então trocar o default não
+ * alcança quem já abriu a viagem: o 3,38 antigo seguiria divergindo dos 3,5% da
+ * hospedagem/DRE. Só o valor exato 3,38 é migrado — qualquer outro foi escolha
+ * do usuário e fica como está.
+ */
+export function migrateStoredAssumptions(saved: PurchaseAssumptions): PurchaseAssumptions {
+  if (saved.card_iof_pct !== LEGACY_CARD_IOF_PCT) return saved;
+  return { ...saved, card_iof_pct: DEFAULT_CARD_IOF_PCT };
+}
+
 export function makeDefaultAssumptions(
   tripId: string,
   today: string,

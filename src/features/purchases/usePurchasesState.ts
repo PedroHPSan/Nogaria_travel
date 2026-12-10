@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { PriceQuote, PurchaseAssumptions } from '../../types/database.types';
 import { newId } from '../../services/ids';
-import { makeDefaultAssumptions } from '../../services/purchase/purchaseAssumptions';
+import {
+  makeDefaultAssumptions,
+  migrateStoredAssumptions,
+} from '../../services/purchase/purchaseAssumptions';
 import { supersede } from '../../services/purchase/priceQuotes';
 import { INITIAL_PRICE_QUOTES } from '../../services/initialMockData';
 import { todayLocalIso } from '../../services/dateUtils';
@@ -13,7 +16,9 @@ function loadAssumptions(
   usdBrlRate: number,
 ): PurchaseAssumptions {
   const saved = localStorage.getItem(`${storageKey}_purchase_assumptions_${tripId}`);
-  return saved ? JSON.parse(saved) : makeDefaultAssumptions(tripId, today, usdBrlRate);
+  return saved
+    ? migrateStoredAssumptions(JSON.parse(saved))
+    : makeDefaultAssumptions(tripId, today, usdBrlRate);
 }
 
 export function usePurchasesState(storageKey: string, tripId: string, usdBrlRate: number) {
