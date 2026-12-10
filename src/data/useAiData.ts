@@ -5,6 +5,31 @@ import type { SupabaseLike } from './useTripsData';
 import { newId } from '../services/ids';
 import { aiConfigFromRow, aiConfigToInsert, aiUsageLogFromRow, type AiProviderConfigRow, type AiUsageLogRow } from './mappers/aiConfigMapper';
 
+/** Colunas que `aiUsageLogFromRow` lê — sem `select('*')`. */
+const AI_USAGE_LOG_COLUMNS =
+  'id, tenant_id, timestamp, user_name, function_name, provider, model, tokens_input, tokens_output, estimated_cost_usd';
+/**
+ * Teto da leitura: o card mostra só o histórico recente. Sem ordem e limite,
+ * o PostgREST corta em 1.000 linhas na ordem física (as mais antigas).
+ */
+export const AI_USAGE_LOGS_LIMIT = 200;
+
+type QueryResult = { data: unknown[] | null; error: { message: string } | null };
+
+/**
+ * `SupabaseLike` não modela order/limit; só esta leitura precisa deles.
+ * O supabase-js real satisfaz este shape (mesmo padrão de `ExchangeRateQueryChain`).
+ */
+interface AiUsageLogsQuery {
+  select: (columns: string) => {
+    eq: (column: string, value: string) => {
+      order: (column: string, opts: { ascending: boolean }) => {
+        limit: (count: number) => PromiseLike<QueryResult>;
+      };
+    };
+  };
+}
+
 export interface AiDataDeps {
   client: SupabaseLike;
   tenantId: string | null;
@@ -29,7 +54,11 @@ export function useAiData({ client, tenantId, recordFailure }: AiDataDeps) {
     setLoading(true);
     Promise.all([
       client.from('ai_provider_configs').select('*').eq('tenant_id', tenantId),
-      client.from('ai_usage_logs').select('*').eq('tenant_id', tenantId),
+      (client.from('ai_usage_logs') as unknown as AiUsageLogsQuery)
+        .select(AI_USAGE_LOG_COLUMNS)
+        .eq('tenant_id', tenantId)
+        .order('timestamp', { ascending: false })
+        .limit(AI_USAGE_LOGS_LIMIT),
     ]).then(([configsRes, logsRes]) => {
       if (cancelado) return;
 
