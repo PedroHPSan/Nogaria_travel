@@ -3,6 +3,7 @@ import { buildCorsHeaders, jsonWithCors, mapSafeAiErrorToResponse } from '../_sh
 import { checkTenantAiQuotaAtomic } from '../_shared/aiProvider.ts';
 import { evaluateUserMessageSecurity } from '../_shared/aiSecurityGuard.ts';
 import { createAiUsageMeter } from '../_shared/aiUsage.ts';
+import { createQuotaRpcClient } from '../_shared/quotaClient.ts';
 import { searchPrices } from './gemini.ts';
 import { handlePriceResearch } from './handler.ts';
 import {
@@ -84,6 +85,11 @@ Deno.serve(async (request) => {
     if (!supabaseAnonKey) {
       return jsonWithCors({ error: 'Configuração do servidor incompleta: chave anônima do Supabase ausente.' }, corsHeaders, 500);
     }
+    // Cota de IA (reserva/registro) só com service_role (#120); o resto usa o JWT.
+    const quotaClient = createQuotaRpcClient();
+    if (!quotaClient) {
+      return jsonWithCors({ error: 'Configuração do servidor incompleta: chave de serviço do Supabase ausente.' }, corsHeaders, 500);
+    }
 
     const supabase = createClient(
       Deno.env.get('SUPABASE_URL')!,
@@ -119,7 +125,7 @@ Deno.serve(async (request) => {
     }
 
     return await handlePriceResearch(
-      { supabase, userId: user.id, body, corsHeaders },
+      { supabase, quotaClient, userId: user.id, body, corsHeaders },
       {
         checkQuota: checkTenantAiQuotaAtomic,
         search: searchPrices,

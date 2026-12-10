@@ -2,6 +2,7 @@
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 import type { ProviderApiKeys } from '../_shared/aiProvider.ts';
 import { createAiUsageMeter } from '../_shared/aiUsage.ts';
+import { createQuotaRpcClient } from '../_shared/quotaClient.ts';
 import { buildCorsHeaders, jsonWithCors, mapSafeAiErrorToResponse } from '../_shared/cors.ts';
 import {
   handleAnswerGrilling,
@@ -68,6 +69,10 @@ Deno.serve(async request => {
     const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? Deno.env.get('SUPABASE_PUBLISHABLE_KEY');
     if (!supabaseAnonKey) return jsonWithCors({ error: 'Configuração do servidor incompleta.' }, corsHeaders, 500);
 
+    // Cota de IA (reserva/registro) só com service_role (#120); o resto usa o JWT.
+    const quotaClient = createQuotaRpcClient();
+    if (!quotaClient) return jsonWithCors({ error: 'Configuração do servidor incompleta.' }, corsHeaders, 500);
+
     const supabase = createClient(Deno.env.get('SUPABASE_URL')!, supabaseAnonKey, {
       global: { headers: { Authorization: authHeader } },
     });
@@ -109,7 +114,7 @@ Deno.serve(async request => {
       geminiApiKey: Deno.env.get('GEMINI_API_KEY') ?? null,
       claudeApiKey: Deno.env.get('ANTHROPIC_API_KEY') ?? null,
     };
-    const aiCtx = await loadTenantAiContext(supabase, trip.tenant_id);
+    const aiCtx = await loadTenantAiContext(supabase, quotaClient, trip.tenant_id, user.id);
 
     if (!GUARDRAIL_EXEMPT_ACTIONS.has(body.action)) {
       if (aiCtx.usageReadFailed) {
@@ -122,7 +127,7 @@ Deno.serve(async request => {
 
     // Toda ação reserva cota ao carregar o contexto; a reserva é fechada em
     // qualquer saída — finalizada com o consumo acumulado ou liberada (#120).
-    const usage = createAiUsageMeter(supabase, {
+    const usage = createAiUsageMeter(quotaClient, {
       tenantId: trip.tenant_id,
       reservationId: aiCtx.reservationId,
       functionName: `itinerary_planner:${body.action}`,

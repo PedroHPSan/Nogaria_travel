@@ -4,6 +4,7 @@
 // do service role do webhook — aqui não há telefone, então a autorização por
 // tenant/trip vem inteiramente de is_tenant_member/is_trip_member.
 import { createClient } from 'jsr:@supabase/supabase-js@2';
+import { createQuotaRpcClient } from '../_shared/quotaClient.ts';
 import { buildCorsHeaders, jsonWithCors, mapSafeAiErrorToResponse } from '../_shared/cors.ts';
 import { resolveGeminiModel } from '../_shared/gemini.ts';
 import {
@@ -104,6 +105,11 @@ Deno.serve(async request => {
     if (!supabaseAnonKey) {
       return jsonWithCors({ error: 'Configuração do servidor incompleta: chave anônima do Supabase ausente.' }, corsHeaders, 500);
     }
+    // Cota de IA (reserva/registro) só com service_role (#120); o resto usa o JWT.
+    const quotaClient = createQuotaRpcClient();
+    if (!quotaClient) {
+      return jsonWithCors({ error: 'Configuração do servidor incompleta: chave de serviço do Supabase ausente.' }, corsHeaders, 500);
+    }
 
     const supabase = createClient(
       Deno.env.get('SUPABASE_URL')!,
@@ -190,8 +196,9 @@ Deno.serve(async request => {
     // Antes da reserva: sem chave não há chamada, e a vaga de RPM/RPD não deve ser ocupada.
     if (!geminiApiKey) return jsonWithCors({ error: 'GEMINI_API_KEY não configurada nas secrets do Supabase.' }, corsHeaders, 500);
 
-    const budget = await checkTenantAiQuotaAtomic(supabase, {
+    const budget = await checkTenantAiQuotaAtomic(quotaClient, {
       tenantId: trip.tenant_id,
+      userId: user.id,
       rpmLimit: DEFAULT_AI_RPM_LIMIT,
       rpdLimit: DEFAULT_AI_RPD_LIMIT,
       dailyTokenLimit: aiConfigRes.data?.daily_token_limit,
@@ -220,7 +227,7 @@ Deno.serve(async request => {
 
     // A reserva é fechada em qualquer saída: finalizada com o consumo ou, se a
     // chamada falhou antes disso, liberada (#120).
-    const usageMeter = createAiUsageMeter(supabase, {
+    const usageMeter = createAiUsageMeter(quotaClient, {
       tenantId: trip.tenant_id,
       reservationId: budget.reservationId,
       functionName: 'copilot_web',

@@ -2286,6 +2286,7 @@ export type Database = {
           p_rpd_limit: number
           p_rpm_limit: number
           p_tenant_id: string
+          p_user_id?: string
         }
         Returns: Json
       }

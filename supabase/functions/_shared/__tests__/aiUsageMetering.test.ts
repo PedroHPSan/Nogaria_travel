@@ -61,11 +61,12 @@ function run(role: string | null, deps = fakeDeps()) {
     memberships: role ? { role } : null,
     ai_provider_configs: null,
   });
+  const quotaClient = { rpc: vi.fn() };
   const response = handlePriceResearch(
-    { supabase: client as never, userId: USER_ID, body: BODY, corsHeaders: {} },
+    { supabase: client as never, quotaClient, userId: USER_ID, body: BODY, corsHeaders: {} },
     deps,
   );
-  return { response, deps, tablesRead };
+  return { response, deps, tablesRead, client, quotaClient };
 }
 
 describe('price-research: viewer não gera custo de IA (#119)', () => {
@@ -87,13 +88,18 @@ describe('price-research: viewer não gera custo de IA (#119)', () => {
   });
 
   it.each(['admin', 'organizer', 'participant'])('papel %s pesquisa e o consumo é registrado', async (role) => {
-    const { response, deps } = run(role);
+    const { response, deps, quotaClient } = run(role);
     const res = await response;
 
     expect(res.status).toBe(200);
-    expect(deps.checkQuota).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ requireReservation: true }), expect.anything());
+    // Reserva e registro saem pelo cliente service_role, em nome de quem pediu (#120).
+    expect(deps.checkQuota).toHaveBeenCalledWith(
+      quotaClient,
+      expect.objectContaining({ requireReservation: true, userId: USER_ID }),
+      expect.anything(),
+    );
     expect(deps.search).toHaveBeenCalledOnce();
-    expect(deps.openUsageMeter).toHaveBeenCalledWith(expect.anything(), {
+    expect(deps.openUsageMeter).toHaveBeenCalledWith(quotaClient, {
       tenantId: TENANT_ID,
       reservationId: RESERVATION_ID,
       functionName: 'price_research',
@@ -280,6 +286,18 @@ describe('checkTenantAiQuotaAtomic: reserva obrigatória nas functions web (#120
     const client = rpcReturning({ allowed: true, reason: null, reservation_id: null });
     const res = await checkTenantAiQuotaAtomic(client as never, { tenantId: TENANT_ID });
     expect(res).toMatchObject({ allowed: true, reservationId: null });
+  });
+
+  it('reserva em nome do usuário quando recebe userId (functions web com service_role)', async () => {
+    const client = rpcReturning({ allowed: true, reason: null, reservation_id: RESERVATION_ID });
+    await checkTenantAiQuotaAtomic(client as never, { tenantId: TENANT_ID, userId: USER_ID, requireReservation: true });
+    expect(client.rpc).toHaveBeenCalledWith('reserve_ai_quota', expect.objectContaining({ p_tenant_id: TENANT_ID, p_user_id: USER_ID }));
+  });
+
+  it('sem userId (bot) não manda p_user_id, e a RPC não emite reserva', async () => {
+    const client = rpcReturning({ allowed: true, reason: null, reservation_id: null });
+    await checkTenantAiQuotaAtomic(client as never, { tenantId: TENANT_ID });
+    expect(client.rpc).toHaveBeenCalledWith('reserve_ai_quota', expect.not.objectContaining({ p_user_id: expect.anything() }));
   });
 
   it('falha fechado no fallback legado sem .rpc quando a reserva é obrigatória', async () => {

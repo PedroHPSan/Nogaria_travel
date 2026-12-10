@@ -286,19 +286,33 @@ describe.skipIf(!configured)('isolamento entre tenants (RLS)', () => {
       .select('id');
     expect(viewerUpdatedCfg ?? []).toEqual([]);
 
-    // 2. ai_usage_logs: append-only (sem UPDATE/DELETE para authenticated, nem para admin).
-    const { data: ownLog, error: logInsertErr } = await a.client
+    // 2. ai_usage_logs: só o servidor grava (#120) e é append-only (sem UPDATE/DELETE
+    // para authenticated, nem para admin).
+    const usageRow = {
+      tenant_id: a.tenantId,
+      user_name: a.email,
+      function_name: 'isolation_test',
+      provider: 'gemini',
+      model: 'gemini-3.8-flash',
+      tokens_input: 10,
+      tokens_output: 5,
+      estimated_cost_usd: 0.0001,
+    };
+    const { error: memberLogInsertErr } = await a.client.from('ai_usage_logs').insert(usageRow);
+    expect(memberLogInsertErr?.code).toBe('42501');
+
+    const { error: memberReserveErr } = await a.client.rpc('reserve_ai_quota', {
+      p_tenant_id: a.tenantId,
+      p_rpm_limit: 0,
+      p_rpd_limit: 0,
+      p_daily_token_limit: 0,
+      p_monthly_budget_usd: 0,
+    });
+    expect(memberReserveErr).not.toBeNull();
+
+    const { data: ownLog, error: logInsertErr } = await admin
       .from('ai_usage_logs')
-      .insert({
-        tenant_id: a.tenantId,
-        user_name: a.email,
-        function_name: 'isolation_test',
-        provider: 'gemini',
-        model: 'gemini-3.8-flash',
-        tokens_input: 10,
-        tokens_output: 5,
-        estimated_cost_usd: 0.0001,
-      })
+      .insert(usageRow)
       .select('id, tokens_input')
       .single();
     expect(logInsertErr).toBeNull();

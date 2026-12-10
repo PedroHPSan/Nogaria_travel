@@ -1,11 +1,13 @@
 /**
- * Registro de uso de IA das functions web (JWT do usuário).
+ * Registro de uso de IA das functions web.
  *
  * Toda chamada paga nasce de uma reserva emitida por `reserve_ai_quota` (#120):
  * a reserva conta em RPM/RPD enquanto a chamada está em voo e é consumida uma
  * única vez por `log_ai_usage` (finalização) ou devolvida por `release_ai_quota`.
- * Via RPC, não insert direto: a RLS de `ai_usage_logs` barra `viewer`, que
- * também precisa contar na cota do tenant (#119).
+ * As três RPCs são só de service_role: o cliente passado aqui é o de
+ * `createQuotaRpcClient` (`quotaClient.ts`), nunca o cliente com o JWT do
+ * usuário — com ele, um membro reservaria sem limite e gravaria consumo
+ * inventado pelo PostgREST. `viewer` também conta na cota do tenant (#119).
  */
 
 export interface AiUsageRecord {

@@ -341,7 +341,7 @@ export type AtomicQuotaCheckResult =
       allowed: true;
       remainingBudgetUsd: number | null;
       remainingDailyTokens: number | null;
-      /** Reserva emitida por `reserve_ai_quota` (#120); nula no caminho service_role e no fallback legado. */
+      /** Reserva emitida por `reserve_ai_quota` (#120); nula sem `userId` (bot) e no fallback legado. */
       reservationId: string | null;
       tokensUsedToday?: number;
       costUsdThisMonth?: number;
@@ -362,10 +362,24 @@ export interface CheckTenantAiQuotaInput {
   dailyTokenLimit?: number | string | null | undefined;
   monthlyBudgetUsd?: number | string | null | undefined;
   /**
-   * Functions web (JWT do usuário) só registram uso com a reserva (#120): sem
-   * ela a chamada ficaria fora da cota, então a checagem falha fechada (503).
+   * Functions web só registram uso com a reserva (#120): sem ela a chamada
+   * ficaria fora da cota, então a checagem falha fechada (503).
    */
   requireReservation?: boolean;
+  /**
+   * Usuário em nome de quem a reserva é emitida (`p_user_id`). As functions web
+   * reservam com service_role (`createQuotaRpcClient`) depois de autenticar o
+   * JWT; a RPC confere a filiação dele ao tenant. Sem ele (bot), não há reserva.
+   */
+  userId?: string;
+}
+
+/** Cliente que só chama RPCs — o de `createQuotaRpcClient` nas functions web. */
+export interface AiQuotaRpcOnlyClient {
+  rpc: (
+    fn: string,
+    params: Record<string, unknown>,
+  ) => PromiseLike<{ data: unknown; error: { message: string } | null }>;
 }
 
 export interface AiQuotaFallbackClient {
@@ -527,13 +541,13 @@ export async function checkRateLimitAndQuota(
 
 /** Reserva e valida quota de IA atomicamente via RPC `reserve_ai_quota` (fail-closed em erro). */
 export async function checkTenantAiQuotaAtomic(
-  supabase: SupabaseClient | AiQuotaFallbackClient,
+  supabase: SupabaseClient | AiQuotaFallbackClient | AiQuotaRpcOnlyClient,
   input: CheckTenantAiQuotaInput,
   now: Date = new Date(),
 ): Promise<AtomicQuotaCheckResult> {
   if (typeof supabase.rpc !== 'function') {
     // A leitura legada não emite reserva: quem precisa dela falha fechado.
-    if (input.requireReservation) return QUOTA_UNAVAILABLE_RESULT;
+    if (input.requireReservation || !('from' in supabase)) return QUOTA_UNAVAILABLE_RESULT;
     return checkRateLimitAndQuota(supabase, input, now);
   }
 
@@ -545,6 +559,7 @@ export async function checkTenantAiQuotaAtomic(
       p_rpd_limit: limits.rpdLimit,
       p_daily_token_limit: limits.dailyTokenLimit,
       p_monthly_budget_usd: limits.monthlyBudgetUsd,
+      ...(input.userId ? { p_user_id: input.userId } : {}),
     });
     if (error) {
       console.error(`[aiProvider] Falha na RPC reserve_ai_quota (tenant ${input.tenantId}):`, error.message);

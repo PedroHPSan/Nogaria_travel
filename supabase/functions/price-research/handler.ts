@@ -1,6 +1,6 @@
 import type { SupabaseClient } from 'jsr:@supabase/supabase-js@2';
 import { jsonWithCors } from '../_shared/cors.ts';
-import { checkTenantAiQuotaAtomic, estimateCostUsd } from '../_shared/aiProvider.ts';
+import { checkTenantAiQuotaAtomic, estimateCostUsd, type AiQuotaRpcOnlyClient } from '../_shared/aiProvider.ts';
 import { createAiUsageMeter } from '../_shared/aiUsage.ts';
 import { searchPrices } from './gemini.ts';
 import {
@@ -23,7 +23,10 @@ export interface PriceResearchDeps {
 }
 
 export interface PriceResearchContext {
+  /** Cliente com o JWT do usuário: viagem, filiação e configuração (RLS vale). */
   supabase: SupabaseClient;
+  /** Cliente service_role restrito às RPCs de cota (#120). */
+  quotaClient: AiQuotaRpcOnlyClient;
   userId: string;
   body: PriceResearchRequest;
   corsHeaders: Record<string, string>;
@@ -34,7 +37,7 @@ export interface PriceResearchContext {
  * reserva de cota e da chamada ao Gemini, para que `viewer` não gere custo (#119).
  */
 export async function handlePriceResearch(ctx: PriceResearchContext, deps: PriceResearchDeps): Promise<Response> {
-  const { supabase, userId, body, corsHeaders } = ctx;
+  const { supabase, quotaClient, userId, body, corsHeaders } = ctx;
 
   const { data: trip } = await supabase
     .from('trips')
@@ -86,8 +89,9 @@ export async function handlePriceResearch(ctx: PriceResearchContext, deps: Price
     return jsonWithCors({ error: 'GEMINI_API_KEY não configurada nas secrets do Supabase.' }, corsHeaders, 500);
   }
 
-  const guardrail = await deps.checkQuota(supabase, {
+  const guardrail = await deps.checkQuota(quotaClient, {
     tenantId,
+    userId,
     rpmLimit: DEFAULT_FREE_TIER_RPM_LIMIT,
     rpdLimit: DEFAULT_FREE_TIER_DAILY_REQUESTS,
     dailyTokenLimit: (config?.daily_token_limit as number | string | null | undefined) ?? DEFAULT_FREE_TIER_DAILY_TOKENS,
@@ -104,7 +108,7 @@ export async function handlePriceResearch(ctx: PriceResearchContext, deps: Price
 
   // A reserva é fechada em qualquer saída: finalizada com o consumo ou, se a
   // pesquisa falhou antes disso, liberada (#120).
-  const usageMeter = deps.openUsageMeter(supabase, {
+  const usageMeter = deps.openUsageMeter(quotaClient, {
     tenantId,
     reservationId: guardrail.reservationId,
     functionName: 'price_research',

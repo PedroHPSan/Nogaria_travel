@@ -8,6 +8,7 @@ import {
   estimateCostUsd,
   extractDocumentWithConfiguredProvider,
   resolveProvider,
+  type AiQuotaRpcOnlyClient,
   type GuardrailCheckResult,
   type GuardrailDenialReason,
   type ProviderApiKeys,
@@ -102,7 +103,16 @@ export function applyProviderOverride(
   };
 }
 
-export async function loadTenantAiContext(supabase: SupabaseClient, tenantId: string): Promise<TenantAiContext> {
+/**
+ * Lê a configuração de IA com o JWT do usuário e reserva a cota com o cliente
+ * service_role (`quotaClient`), em nome de `userId` (#120).
+ */
+export async function loadTenantAiContext(
+  supabase: SupabaseClient,
+  quotaClient: AiQuotaRpcOnlyClient,
+  tenantId: string,
+  userId: string,
+): Promise<TenantAiContext> {
   const now = new Date();
   const cfgRes = await supabase
     .from('ai_provider_configs')
@@ -114,8 +124,9 @@ export async function loadTenantAiContext(supabase: SupabaseClient, tenantId: st
     .maybeSingle();
 
   const cfg = cfgRes.data;
-  const quota = await checkTenantAiQuotaAtomic(supabase, {
+  const quota = await checkTenantAiQuotaAtomic(quotaClient, {
     tenantId,
+    userId,
     rpmLimit: PLANNER_RPM_LIMIT,
     rpdLimit: PLANNER_RPD_LIMIT,
     dailyTokenLimit: cfg?.daily_token_limit,
