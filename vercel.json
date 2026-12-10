@@ -2,6 +2,7 @@
   "git": {
     "deploymentEnabled": false
   },
+  "regions": ["iad1"],
   "headers": [
     {
       "source": "/(.*)",
