@@ -50,10 +50,11 @@ const CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutos
 /** Uma PTAX mais velha que isto (feriadão + fim de semana) já não representa "hoje". */
 const MAX_STORED_RATE_AGE_DAYS = 7;
 const MAX_HISTORICAL_RATE_GAP_DAYS = 10;
-// Só casa no início de palavra ("aeroporto" não é o Porto). `porto` exige a palavra
+// Só casa no início de palavra ("aeroporto" não é o Porto) — prefixo consumido em vez de
+// lookbehind, que Safari < 16.4 rejeita ao carregar o bundle. `porto` exige a palavra
 // inteira e recusa as cidades brasileiras "Porto X" mais comuns como destino.
 const EUROPEAN_DESTINATION_RE =
-  /(?<!\p{L})(europa|espanha|madrid|barcelona|sevilla|val[eê]ncia|it[áa]lia|roma|mil[ãa]o|veneza|floren[çc]a|n[áa]poles|fran[çc]a|paris|nice|lyon|portugal|lisboa|porto(?!\p{L})(?!\s+(?:alegre|seguro|velho|belo|de\s+galinhas))|alemanha|berlim|munique|holanda|amsterd|b[ée]lgica|bruxelas|[áa]ustria|viena|su[íi][çc]a|gr[ée]cia|atenas|irlanda|dublin|cro[áa]cia)/iu;
+  /(?:^|[^\p{L}])(europa|espanha|madrid|barcelona|sevilla|val[eê]ncia|it[áa]lia|roma|mil[ãa]o|veneza|floren[çc]a|n[áa]poles|fran[çc]a|paris|nice|lyon|portugal|lisboa|porto(?!\p{L})(?!\s+(?:alegre|seguro|velho|belo|de\s+galinhas))|alemanha|berlim|munique|holanda|amsterd|b[ée]lgica|bruxelas|[áa]ustria|viena|su[íi][çc]a|gr[ée]cia|atenas|irlanda|dublin|cro[áa]cia)/iu;
 
 const todayIso = () => todayLocalIso();
 

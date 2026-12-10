@@ -120,6 +120,8 @@ describe('exchangeRateService', () => {
     });
 
     it('"Porto" só vira Euro quando é a cidade portuguesa, não cidade brasileira nem "aeroporto"', () => {
+      expect(inferDefaultCurrencyFromDestination('Porto')).toBe('EUR');
+      expect(inferDefaultCurrencyFromDestination('Viagem', 'Fim de semana no Porto')).toBe('EUR');
       expect(inferDefaultCurrencyFromDestination('Porto, Portugal')).toBe('EUR');
       expect(inferDefaultCurrencyFromDestination('Porto e Lisboa')).toBe('EUR');
       expect(inferDefaultCurrencyFromDestination('Porto Alegre')).not.toBe('EUR');
