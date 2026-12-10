@@ -13,7 +13,7 @@ interface ThemeContextType {
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
 function getInitialTheme(): ThemeMode {
-  // index.html already stamps documentElement.dataset.theme before paint
+  // public/theme-init.js (loaded by index.html) already stamps documentElement.dataset.theme before paint
   // (avoids a flash of the wrong theme) — read that back as the source of truth.
   const fromDom = document.documentElement.dataset.theme;
   if (fromDom === 'light' || fromDom === 'dark') return fromDom;
