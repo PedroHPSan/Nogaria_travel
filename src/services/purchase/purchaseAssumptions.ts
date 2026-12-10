@@ -1,4 +1,6 @@
 import type { PurchaseAssumptions } from '../../types/database.types';
+import { IOF_RATE_BY_PAYMENT_METHOD } from '../iof';
+import { round2 } from '../money';
 
 /**
  * Alíquotas de sales tax por estado. Valores de partida, editáveis pelo
@@ -15,6 +17,31 @@ const DEFAULT_SALES_TAX_BY_STATE: Record<string, number> = {
   MT: 0,
 };
 
+/**
+ * IOF do cartão em percentual, derivado da mesma alíquota que a hospedagem e a
+ * DRE usam (`iof.ts`) — um literal aqui divergia (3,38, alíquota anterior ao
+ * Decreto 12.499/2025) e o mesmo gasto no cartão saía com dois custos reais.
+ * `round2` porque 0.035 * 100 em ponto flutuante dá 3.5000000000000004.
+ */
+export const DEFAULT_CARD_IOF_PCT = round2(IOF_RATE_BY_PAYMENT_METHOD.international_card * 100);
+
+/**
+ * Alíquota de IOF do cartão anterior ao Decreto 12.499/2025, que era o default
+ * gravado no localStorage de toda viagem já aberta antes da correção.
+ */
+const LEGACY_CARD_IOF_PCT = 3.38;
+
+/**
+ * Premissas salvas têm precedência sobre o default, então trocar o default não
+ * alcança quem já abriu a viagem: o 3,38 antigo seguiria divergindo dos 3,5% da
+ * hospedagem/DRE. Só o valor exato 3,38 é migrado — qualquer outro foi escolha
+ * do usuário e fica como está.
+ */
+export function migrateStoredAssumptions(saved: PurchaseAssumptions): PurchaseAssumptions {
+  if (saved.card_iof_pct !== LEGACY_CARD_IOF_PCT) return saved;
+  return { ...saved, card_iof_pct: DEFAULT_CARD_IOF_PCT };
+}
+
 export function makeDefaultAssumptions(
   tripId: string,
   today: string,
@@ -27,7 +54,7 @@ export function makeDefaultAssumptions(
     rate_date: today,
     default_sales_tax_pct: 7,
     sales_tax_pct_by_state: { ...DEFAULT_SALES_TAX_BY_STATE },
-    card_iof_pct: 3.38,
+    card_iof_pct: DEFAULT_CARD_IOF_PCT,
     card_spread_pct: 0,
     customs_quota_usd_per_person: 1000,
     customs_excess_tax_pct: 50,

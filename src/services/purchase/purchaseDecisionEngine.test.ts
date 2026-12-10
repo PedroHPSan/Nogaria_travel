@@ -6,7 +6,9 @@ import type { DecisionInput } from './purchaseDecisionEngine';
 import { supersede } from './priceQuotes';
 
 const TODAY = '2026-07-26';
-const assumptions = makeDefaultAssumptions('trip-1', TODAY, 5.62);
+// Os cenários CA-02/CA-03 do spec fixam IOF 3,38% como entrada; o default
+// passou a 3,5% (Decreto 12.499/2025), então o cenário declara o seu próprio.
+const assumptions = { ...makeDefaultAssumptions('trip-1', TODAY, 5.62), card_iof_pct: 3.38 };
 
 const pedro: Participant = {
   id: 'p-pedro',
