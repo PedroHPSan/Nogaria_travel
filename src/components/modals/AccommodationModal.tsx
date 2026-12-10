@@ -54,6 +54,12 @@ function formatBrDate(isoDate: string): string {
   return y && m && d ? `${d}/${m}/${y}` : isoDate;
 }
 
+/** Cotação que pode ser gravada como trava histórica: a de hoje (não confirmada) nunca vale. */
+function historicalFxRateFor(pricing: AccommodationPricingState): number | undefined {
+  if (!pricing.purchaseDate || !pricing.fxRateConfirmed || pricing.fxRateUsed <= 0) return undefined;
+  return pricing.fxRateUsed;
+}
+
 export const AccommodationModal: React.FC<AccommodationModalProps> = ({
   isOpen,
   onClose,
@@ -91,16 +97,21 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
     paymentMethod: defaultPaymentMethodFor(defaultCurrency),
     fxLookupLabel: null,
     fxLookupLoading: false,
+    fxRateConfirmed: false,
   });
 
   const lookupSeqRef = useRef(0);
+  const historicalFxRate = historicalFxRateFor(pricing);
 
   useEffect(() => {
     if (!isOpen) return;
+    // Busca pendente de uma abertura anterior não pode cair no formulário novo.
+    lookupSeqRef.current += 1;
     if (initialData) {
       const curr = initialData.currency || 'USD';
       const initialSpot = curr === 'EUR' ? spotRates.EUR : spotRates.USD;
-      const lockedRate = initialData.fx_rate_used && initialData.fx_rate_used > 0 ? initialData.fx_rate_used : initialSpot;
+      const hasStoredRate = Boolean(initialData.fx_rate_used && initialData.fx_rate_used > 0);
+      const lockedRate = hasStoredRate ? initialData.fx_rate_used! : initialSpot;
       setName(initialData.name || '');
       setChain(initialData.chain || '');
       setAddress(initialData.address || '');
@@ -127,6 +138,7 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
           ? `Cotação registrada para ${formatBrDate(initialData.purchase_date)}`
           : null,
         fxLookupLoading: false,
+        fxRateConfirmed: hasStoredRate,
       });
     } else {
       const initialSpot = defaultCurrency === 'EUR' ? spotRates.EUR : spotRates.USD;
@@ -153,15 +165,28 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
         paymentMethod: defaultPaymentMethodFor(defaultCurrency),
         fxLookupLabel: null,
         fxLookupLoading: false,
+        fxRateConfirmed: false,
       });
     }
   }, [initialData, isOpen, participants, defaultCurrency, defaultCity, defaultCheckIn, defaultCheckOut, spotRates.EUR, spotRates.USD]);
 
+  /** Invalida a busca em andamento: o resultado dela não vale mais para o formulário. */
+  const cancelRateLookup = () => {
+    lookupSeqRef.current += 1;
+  };
+
   const fetchRateFor = async (foreignCurrency: ForeignCurrency, dateIso: string) => {
     if (!dateIso || !lookupHistoricalRate) return;
     const seq = ++lookupSeqRef.current;
-    setPricing(prev => ({ ...prev, fxLookupLoading: true }));
-    const info = await lookupHistoricalRate(foreignCurrency, dateIso);
+    setPricing(prev => ({ ...prev, fxLookupLoading: true, fxRateConfirmed: false }));
+    let info: ExchangeRateInfo;
+    try {
+      info = await lookupHistoricalRate(foreignCurrency, dateIso);
+    } catch {
+      // Sem cotação da data: libera o Salvar, mas não trava a de hoje como histórica.
+      if (seq === lookupSeqRef.current) setPricing(prev => ({ ...prev, fxLookupLoading: false }));
+      return;
+    }
     if (seq !== lookupSeqRef.current) return;
 
     const sourceLabel = info.source === 'ptax' ? 'PTAX BCB' : info.source === 'market' ? 'Mercado' : 'Referência';
@@ -169,12 +194,14 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
       ...prev,
       fxRateUsed: info.rate,
       fxLookupLoading: false,
+      fxRateConfirmed: true,
       fxLookupLabel: `${sourceLabel} (${formatBrDate(info.lastUpdated)}): 1 ${foreignCurrency} = R$ ${info.rate.toFixed(4)}`,
     }));
   };
 
   const handleChangeCurrency = (nextCurrency: Currency) => {
     const nextSpot = nextCurrency === 'EUR' ? spotRates.EUR : nextCurrency === 'USD' ? spotRates.USD : 1;
+    cancelRateLookup();
     setPricing(prev => ({
       ...prev,
       currency: nextCurrency,
@@ -182,6 +209,8 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
       // Real começa sem IOF (empresa no Brasil); o usuário troca para cartão se o site for estrangeiro.
       paymentMethod: defaultPaymentMethodFor(nextCurrency),
       fxLookupLabel: null,
+      fxLookupLoading: false,
+      fxRateConfirmed: false,
     }));
     if (nextCurrency !== 'BRL' && pricing.purchaseDate) {
       void fetchRateFor(nextCurrency, pricing.purchaseDate);
@@ -189,7 +218,14 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
   };
 
   const handleChangePurchaseDate = (dateIso: string) => {
-    setPricing(prev => ({ ...prev, purchaseDate: dateIso, fxLookupLabel: dateIso ? prev.fxLookupLabel : null }));
+    cancelRateLookup();
+    setPricing(prev => ({
+      ...prev,
+      purchaseDate: dateIso,
+      fxLookupLabel: dateIso ? prev.fxLookupLabel : null,
+      fxLookupLoading: false,
+      fxRateConfirmed: false,
+    }));
     if (dateIso && pricing.currency !== 'BRL') {
       void fetchRateFor(pricing.currency, dateIso);
     }
@@ -207,11 +243,12 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    // Enter no formulário também submete: sem esperar a busca, a cotação de hoje seria salva como histórica.
+    if (pricing.fxLookupLoading) return;
     if (!name.trim() || !city.trim()) return;
 
     const total = pricing.priceTotal !== '' ? Number(pricing.priceTotal) : 0;
-    const hasPurchaseDate = Boolean(pricing.purchaseDate);
-    const fxRate = pricing.currency === 'BRL' ? 1 : (hasPurchaseDate && pricing.fxRateUsed > 0 ? pricing.fxRateUsed : undefined);
+    const fxRate = pricing.currency === 'BRL' ? 1 : historicalFxRate;
     // amount_brl travado já leva o IOF da forma de pagamento; sem trava fica vazio e a DRE marca a mercado.
     const financials = computeAccommodationFinancials(
       {
@@ -362,6 +399,7 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
 
         <AccommodationPricingSection
           pricing={pricing}
+          historicalFxRate={historicalFxRate}
           checkIn={checkIn}
           checkOut={checkOut}
           status={status}
@@ -438,7 +476,8 @@ export const AccommodationModal: React.FC<AccommodationModalProps> = ({
           </button>
           <button
             type="submit"
-            className="px-5 py-2 rounded-xl bg-success-600 hover:bg-success-500 text-white font-bold shadow-lg shadow-success-600/30"
+            disabled={pricing.fxLookupLoading}
+            className="px-5 py-2 rounded-xl bg-success-600 hover:bg-success-500 text-white font-bold shadow-lg shadow-success-600/30 disabled:opacity-60 disabled:cursor-not-allowed"
           >
             Salvar Hospedagem
           </button>

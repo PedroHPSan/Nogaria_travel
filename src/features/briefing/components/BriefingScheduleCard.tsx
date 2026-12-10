@@ -1,6 +1,7 @@
 import React from 'react';
 import { Clock, Copy, Check, Ruler } from 'lucide-react';
 import type { ItineraryItem } from '../../../types/database.types';
+import { formatRecordAmount } from '../../../services/exchangeRateService';
 
 interface BriefingScheduleCardProps {
   dayItems: ItineraryItem[];
@@ -52,7 +53,7 @@ export const BriefingScheduleCard: React.FC<BriefingScheduleCardProps> = ({
                 </span>
               </div>
               <p className="text-xs text-ink-400 mt-0.5">
-                {item.location || item.city} • Valor Previsto: {formatAmount(item.estimated_cost || 0)}
+                {item.location || item.city} • Valor Previsto: {formatRecordAmount(item.estimated_cost || 0, item.currency, formatAmount)}
               </p>
 
               {item.min_height_cm && gabiHeightCm && item.min_height_cm > gabiHeightCm && (

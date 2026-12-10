@@ -119,6 +119,21 @@ describe('exchangeRateService', () => {
       expect(inferDefaultCurrencyFromDestination('Orlando, FL')).toBe('USD');
     });
 
+    it('"Porto" só vira Euro quando é a cidade portuguesa, não cidade brasileira nem "aeroporto"', () => {
+      expect(inferDefaultCurrencyFromDestination('Porto, Portugal')).toBe('EUR');
+      expect(inferDefaultCurrencyFromDestination('Porto e Lisboa')).toBe('EUR');
+      expect(inferDefaultCurrencyFromDestination('Porto Alegre')).not.toBe('EUR');
+      expect(inferDefaultCurrencyFromDestination('Porto Seguro, BA')).not.toBe('EUR');
+      expect(inferDefaultCurrencyFromDestination('Porto de Galinhas')).not.toBe('EUR');
+      expect(inferDefaultCurrencyFromDestination('Orlando', 'Traslado do aeroporto')).toBe('USD');
+    });
+
+    it('nomes europeus com acento ou só o radical continuam valendo', () => {
+      expect(inferDefaultCurrencyFromDestination('Áustria')).toBe('EUR');
+      expect(inferDefaultCurrencyFromDestination('Amsterdã')).toBe('EUR');
+      expect(inferDefaultCurrencyFromDestination('Viagem à Itália')).toBe('EUR');
+    });
+
     it('busca cotação histórica EUR-BRL no BCB Olinda retrocedendo fim de semana', async () => {
       // 2026-08-16 é domingo; BCB retorna fechamento de sexta 2026-08-14
       global.fetch = vi.fn().mockResolvedValue({

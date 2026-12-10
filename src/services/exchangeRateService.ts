@@ -50,8 +50,10 @@ const CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutos
 /** Uma PTAX mais velha que isto (feriadão + fim de semana) já não representa "hoje". */
 const MAX_STORED_RATE_AGE_DAYS = 7;
 const MAX_HISTORICAL_RATE_GAP_DAYS = 10;
+// Só casa no início de palavra ("aeroporto" não é o Porto). `porto` exige a palavra
+// inteira e recusa as cidades brasileiras "Porto X" mais comuns como destino.
 const EUROPEAN_DESTINATION_RE =
-  /(europa|espanha|madrid|barcelona|sevilla|val[eê]ncia|it[áa]lia|roma|mil[ãa]o|veneza|floren[çc]a|n[áa]poles|fran[çc]a|paris|nice|lyon|portugal|lisboa|porto|alemanha|berlim|munique|holanda|amsterd|b[ée]lgica|bruxelas|[áa]ustria|viena|su[íi][çc]a|gr[ée]cia|atenas|irlanda|dublin|cro[áa]cia)/i;
+  /(?<!\p{L})(europa|espanha|madrid|barcelona|sevilla|val[eê]ncia|it[áa]lia|roma|mil[ãa]o|veneza|floren[çc]a|n[áa]poles|fran[çc]a|paris|nice|lyon|portugal|lisboa|porto(?!\p{L})(?!\s+(?:alegre|seguro|velho|belo|de\s+galinhas))|alemanha|berlim|munique|holanda|amsterd|b[ée]lgica|bruxelas|[áa]ustria|viena|su[íi][çc]a|gr[ée]cia|atenas|irlanda|dublin|cro[áa]cia)/iu;
 
 const todayIso = () => todayLocalIso();
 
@@ -400,6 +402,19 @@ export function formatOriginalCurrency(amount: number, currency: Currency): stri
     return `€ ${safe.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   }
   return `US$ ${safe.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+/**
+ * Valor gravado na moeda do próprio registro. `formatAmount` assume dólar e
+ * converte para a moeda de exibição, então só o que está em USD (ou registro
+ * antigo sem moeda) passa por ele; Euro e Real saem como foram digitados.
+ */
+export function formatRecordAmount(
+  amount: number,
+  currency: Currency | undefined,
+  formatUsdAmount: (amountUsd: number) => string,
+): string {
+  return currency && currency !== 'USD' ? formatOriginalCurrency(amount, currency) : formatUsdAmount(amount);
 }
 
 export function convertMoney(
