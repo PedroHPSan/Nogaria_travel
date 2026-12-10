@@ -1,6 +1,7 @@
 // Edge Function dedicada ao Agente Planejador de Itinerários (criação guiada + PDF com Grilling).
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 import type { ProviderApiKeys } from '../_shared/aiProvider.ts';
+import { createAiUsageMeter } from '../_shared/aiUsage.ts';
 import { buildCorsHeaders, jsonWithCors, mapSafeAiErrorToResponse } from '../_shared/cors.ts';
 import {
   handleAnswerGrilling,
@@ -119,11 +120,22 @@ Deno.serve(async request => {
       }
     }
 
-    return await dispatchPlannerAction(
-      body.action,
-      { supabase, user, trip, keys, aiCtx, callerRole: membership.role, corsHeaders },
-      body,
-    );
+    // Toda ação reserva cota ao carregar o contexto; a reserva é fechada em
+    // qualquer saída — finalizada com o consumo acumulado ou liberada (#120).
+    const usage = createAiUsageMeter(supabase, {
+      tenantId: trip.tenant_id,
+      reservationId: aiCtx.reservationId,
+      functionName: `itinerary_planner:${body.action}`,
+    });
+    try {
+      return await dispatchPlannerAction(
+        body.action,
+        { supabase, user, trip, keys, aiCtx, usage, callerRole: membership.role, corsHeaders },
+        body,
+      );
+    } finally {
+      await usage.settle();
+    }
   } catch (err: unknown) {
     console.error('[itinerary-planner] Erro interno inesperado:', err);
     return mapSafeAiErrorToResponse(err, corsHeaders, 'Erro interno inesperado ao processar o planejamento.');

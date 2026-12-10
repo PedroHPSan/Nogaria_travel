@@ -1,6 +1,6 @@
 import type { SupabaseClient } from 'jsr:@supabase/supabase-js@2';
 import { jsonWithCors } from '../_shared/cors.ts';
-import { recordAiUsage } from '../_shared/aiUsage.ts';
+import type { AiUsageMeter } from '../_shared/aiUsage.ts';
 import {
   chatWithConfiguredProvider,
   checkTenantAiQuotaAtomic,
@@ -57,6 +57,8 @@ export interface TenantAiContext {
   tokensUsedToday: number;
   costUsdThisMonth: number;
   usageReadFailed: boolean;
+  /** Reserva de cota desta requisição (#120); nula quando a checagem negou ou falhou. */
+  reservationId: string | null;
 }
 
 export interface PlannerContext {
@@ -65,6 +67,8 @@ export interface PlannerContext {
   trip: TripRow;
   keys: ProviderApiKeys;
   aiCtx: TenantAiContext;
+  /** Consumo de IA da requisição; fechado uma vez só, no `finally` do index (#120). */
+  usage: AiUsageMeter;
   callerRole: string;
   corsHeaders: Record<string, string>;
 }
@@ -116,6 +120,7 @@ export async function loadTenantAiContext(supabase: SupabaseClient, tenantId: st
     rpdLimit: PLANNER_RPD_LIMIT,
     dailyTokenLimit: cfg?.daily_token_limit,
     monthlyBudgetUsd: cfg?.monthly_budget_usd,
+    requireReservation: true,
   }, now);
 
   const usageReadFailed = !quota.allowed && quota.httpStatus === 503;
@@ -133,32 +138,8 @@ export async function loadTenantAiContext(supabase: SupabaseClient, tenantId: st
     tokensUsedToday: quota.tokensUsedToday ?? 0,
     costUsdThisMonth: quota.costUsdThisMonth ?? 0,
     usageReadFailed,
+    reservationId: quota.allowed ? quota.reservationId : null,
   };
-}
-
-async function recordUsageLog(
-  supabase: SupabaseClient,
-  input: {
-    tenantId: string;
-    provider: string;
-    model: string;
-    action: string;
-    tokensIn: number;
-    tokensOut: number;
-    costUsd: number;
-  },
-): Promise<void> {
-  // Via RPC: `viewer` roda as ações de leitura do planejador e precisa contar
-  // na cota do tenant, mas a RLS de ai_usage_logs barra o insert dele (#119).
-  await recordAiUsage(supabase, {
-    tenantId: input.tenantId,
-    functionName: `itinerary_planner:${input.action}`,
-    provider: input.provider,
-    model: input.model,
-    tokensIn: input.tokensIn,
-    tokensOut: input.tokensOut,
-    costUsd: input.costUsd,
-  });
 }
 
 function validateScratchFreeText(params: TripPlanningParams, corsHeaders: Record<string, string>): Response | null {
@@ -265,11 +246,10 @@ async function runPdfGrounding(
     const webRes = await groundedSearch({ apiKey: ctx.keys.geminiApiKey, model: DEFAULT_GEMINI_MODEL, query });
     const urls = sanitizeUrlList(webRes.sources, 5);
     const costUsd = estimateCostUsd(DEFAULT_GEMINI_MODEL, webRes.usage);
-    await recordUsageLog(ctx.supabase, {
-      tenantId: ctx.trip.tenant_id,
+    // Entra na mesma linha de uso do import_pdf: a reserva é de uso único (#120).
+    ctx.usage.add({
       provider: 'gemini',
       model: DEFAULT_GEMINI_MODEL,
-      action: 'import_pdf_grounding',
       tokensIn: webRes.usage.tokensIn,
       tokensOut: webRes.usage.tokensOut,
       costUsd,
@@ -363,11 +343,9 @@ export async function handleImportPdf(ctx: PlannerContext, body: Record<string, 
     base64: toBase64(loaded.bytes),
     prompt: PDF_ITINERARY_EXTRACTION_PROMPT,
   });
-  await recordUsageLog(ctx.supabase, {
-    tenantId: ctx.trip.tenant_id,
+  ctx.usage.add({
     provider: extractedRes.provider,
     model: extractedRes.model,
-    action: 'import_pdf',
     tokensIn: extractedRes.tokensIn,
     tokensOut: extractedRes.tokensOut,
     costUsd: extractedRes.costUsd,
@@ -540,11 +518,9 @@ async function persistGeneratedBlock(
   const blockCostUsd = Number((input.llmRes.costUsd + estimateCostUsd(DEFAULT_GEMINI_MODEL, input.webRes.usage)).toFixed(6));
   const tokensIn = input.webRes.usage.tokensIn + input.llmRes.usage.tokensIn;
   const tokensOut = input.webRes.usage.tokensOut + input.llmRes.usage.tokensOut;
-  await recordUsageLog(ctx.supabase, {
-    tenantId: ctx.trip.tenant_id,
+  ctx.usage.add({
     provider: input.llmRes.provider,
     model: input.llmRes.model,
-    action: 'generate_draft_block',
     tokensIn,
     tokensOut,
     costUsd: blockCostUsd,

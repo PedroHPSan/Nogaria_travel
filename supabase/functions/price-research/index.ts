@@ -2,7 +2,7 @@ import { createClient } from 'jsr:@supabase/supabase-js@2';
 import { buildCorsHeaders, jsonWithCors, mapSafeAiErrorToResponse } from '../_shared/cors.ts';
 import { checkTenantAiQuotaAtomic } from '../_shared/aiProvider.ts';
 import { evaluateUserMessageSecurity } from '../_shared/aiSecurityGuard.ts';
-import { recordAiUsage } from '../_shared/aiUsage.ts';
+import { createAiUsageMeter } from '../_shared/aiUsage.ts';
 import { searchPrices } from './gemini.ts';
 import { handlePriceResearch } from './handler.ts';
 import {
@@ -123,7 +123,7 @@ Deno.serve(async (request) => {
       {
         checkQuota: checkTenantAiQuotaAtomic,
         search: searchPrices,
-        recordUsage: recordAiUsage,
+        openUsageMeter: createAiUsageMeter,
         geminiApiKey: Deno.env.get('GEMINI_API_KEY') ?? null,
         now: () => new Date(),
       },

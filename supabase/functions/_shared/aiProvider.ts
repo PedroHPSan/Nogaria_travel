@@ -341,6 +341,8 @@ export type AtomicQuotaCheckResult =
       allowed: true;
       remainingBudgetUsd: number | null;
       remainingDailyTokens: number | null;
+      /** Reserva emitida por `reserve_ai_quota` (#120); nula no caminho service_role e no fallback legado. */
+      reservationId: string | null;
       tokensUsedToday?: number;
       costUsdThisMonth?: number;
     }
@@ -359,6 +361,11 @@ export interface CheckTenantAiQuotaInput {
   rpdLimit?: number | null | undefined;
   dailyTokenLimit?: number | string | null | undefined;
   monthlyBudgetUsd?: number | string | null | undefined;
+  /**
+   * Functions web (JWT do usuário) só registram uso com a reserva (#120): sem
+   * ela a chamada ficaria fora da cota, então a checagem falha fechada (503).
+   */
+  requireReservation?: boolean;
 }
 
 export interface AiQuotaFallbackClient {
@@ -431,6 +438,7 @@ function resolveNormalizedQuotaLimits(input: CheckTenantAiQuotaInput) {
 function mapRpcQuotaPayload(
   rawData: unknown,
   limits: ReturnType<typeof resolveNormalizedQuotaLimits>,
+  requireReservation: boolean,
 ): AtomicQuotaCheckResult {
   const candidate = Array.isArray(rawData) ? rawData[0] : rawData;
   if (!candidate || typeof candidate !== 'object') return QUOTA_UNAVAILABLE_RESULT;
@@ -440,10 +448,13 @@ function mapRpcQuotaPayload(
   const tokensUsedToday = toOptionalNumber(row.tokens_used_today ?? row.tokensUsedToday);
   const costUsdThisMonth = toOptionalNumber(row.cost_usd_this_month ?? row.costUsdThisMonth);
   if (row.allowed) {
+    const reservationId = typeof row.reservation_id === 'string' && row.reservation_id ? row.reservation_id : null;
+    if (requireReservation && !reservationId) return QUOTA_UNAVAILABLE_RESULT;
     return {
       allowed: true,
       remainingBudgetUsd: toNullableNumber(row.remaining_budget_usd ?? row.remainingBudgetUsd),
       remainingDailyTokens: toNullableNumber(row.remaining_daily_tokens ?? row.remainingDailyTokens),
+      reservationId,
       ...(tokensUsedToday !== undefined ? { tokensUsedToday } : {}),
       ...(costUsdThisMonth !== undefined ? { costUsdThisMonth } : {}),
     };
@@ -508,6 +519,7 @@ export async function checkRateLimitAndQuota(
     allowed: true,
     remainingBudgetUsd: res.remainingBudgetUsd,
     remainingDailyTokens: res.remainingDailyTokens,
+    reservationId: null,
     tokensUsedToday: summary.tokensUsedToday,
     costUsdThisMonth: summary.costUsdThisMonth,
   };
@@ -520,6 +532,8 @@ export async function checkTenantAiQuotaAtomic(
   now: Date = new Date(),
 ): Promise<AtomicQuotaCheckResult> {
   if (typeof supabase.rpc !== 'function') {
+    // A leitura legada não emite reserva: quem precisa dela falha fechado.
+    if (input.requireReservation) return QUOTA_UNAVAILABLE_RESULT;
     return checkRateLimitAndQuota(supabase, input, now);
   }
 
@@ -536,7 +550,7 @@ export async function checkTenantAiQuotaAtomic(
       console.error(`[aiProvider] Falha na RPC reserve_ai_quota (tenant ${input.tenantId}):`, error.message);
       return QUOTA_UNAVAILABLE_RESULT;
     }
-    return mapRpcQuotaPayload(data, limits);
+    return mapRpcQuotaPayload(data, limits, input.requireReservation === true);
   } catch (err) {
     console.error(`[aiProvider] Exceção na RPC reserve_ai_quota (tenant ${input.tenantId}):`, err);
     return QUOTA_UNAVAILABLE_RESULT;
