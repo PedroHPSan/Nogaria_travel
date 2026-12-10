@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Flight } from '../types/database.types';
 import type { WriteFailure } from './useWriteFailures';
+import { useSyncedState } from './useSyncedState';
 import type { SupabaseLike } from './useTripsData';
 import type { RealtimeClientLike } from './useRealtimeTable';
 import { useRealtimeTable } from './useRealtimeTable';
@@ -15,7 +16,7 @@ export interface FlightsDataDeps {
 }
 
 export function useFlightsData({ client, tripId, recordFailure, realtime }: FlightsDataDeps) {
-  const [flights, setFlights] = useState<Flight[]>([]);
+  const [flights, setFlights, readFlights] = useSyncedState<Flight[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -45,7 +46,7 @@ export function useFlightsData({ client, tripId, recordFailure, realtime }: Flig
     return () => {
       cancelado = true;
     };
-  }, [client, tripId]);
+  }, [client, tripId, setFlights]);
 
   useRealtimeTable<FlightRow>({
     client: realtime ?? null,
@@ -87,30 +88,24 @@ export function useFlightsData({ client, tripId, recordFailure, realtime }: Flig
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setFlights],
   );
 
   const updateFlight = useCallback(
     (id: string, patch: Partial<Flight>) => {
-      let anterior: Flight | undefined;
-
       const escrever = () => {
-        setFlights(prev => {
-          anterior = prev.find(x => x.id === id);
-          if (!anterior) return prev;
-          return prev.map(x => (x.id === id ? { ...x, ...patch } : x));
-        });
-
+        const anterior = readFlights().find(x => x.id === id);
         if (!anterior) return;
         const atualizado = { ...anterior, ...patch };
+        setFlights(prev => prev.map(x => (x.id === id ? atualizado : x)));
 
         client
           .from('flights')
           .update(flightToInsert(atualizado))
           .eq('id', id)
           .then(({ error }) => {
-            if (!error || !anterior) return;
-            setFlights(prev => prev.map(x => (x.id === id ? anterior! : x)));
+            if (!error) return;
+            setFlights(prev => prev.map(x => (x.id === id ? anterior : x)));
             recordFailure({
               entity: 'Voo',
               operation: 'atualizar',
@@ -122,28 +117,23 @@ export function useFlightsData({ client, tripId, recordFailure, realtime }: Flig
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setFlights, readFlights],
   );
 
   const deleteFlight = useCallback(
     (id: string) => {
-      let removido: Flight | undefined;
-
       const escrever = () => {
-        setFlights(prev => {
-          removido = prev.find(x => x.id === id);
-          return prev.filter(x => x.id !== id);
-        });
-
+        const removido = readFlights().find(x => x.id === id);
         if (!removido) return;
+        setFlights(prev => prev.filter(x => x.id !== id));
 
         client
           .from('flights')
           .delete()
           .eq('id', id)
           .then(({ error }) => {
-            if (!error || !removido) return;
-            setFlights(prev => [...prev, removido!]);
+            if (!error) return;
+            setFlights(prev => [...prev, removido]);
             recordFailure({
               entity: 'Voo',
               operation: 'excluir',
@@ -155,7 +145,7 @@ export function useFlightsData({ client, tripId, recordFailure, realtime }: Flig
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setFlights, readFlights],
   );
 
   return {

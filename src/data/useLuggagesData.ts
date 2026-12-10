@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Luggage } from '../types/database.types';
 import type { WriteFailure } from './useWriteFailures';
+import { useSyncedState } from './useSyncedState';
 import type { SupabaseLike } from './useTripsData';
 import type { RealtimeClientLike } from './useRealtimeTable';
 import { useRealtimeTable } from './useRealtimeTable';
@@ -15,7 +16,7 @@ export interface LuggagesDataDeps {
 }
 
 export function useLuggagesData({ client, tripId, recordFailure, realtime }: LuggagesDataDeps) {
-  const [luggages, setLuggages] = useState<Luggage[]>([]);
+  const [luggages, setLuggages, readLuggages] = useSyncedState<Luggage[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -45,7 +46,7 @@ export function useLuggagesData({ client, tripId, recordFailure, realtime }: Lug
     return () => {
       cancelado = true;
     };
-  }, [client, tripId]);
+  }, [client, tripId, setLuggages]);
 
   useRealtimeTable<LuggageRow>({
     client: realtime ?? null,
@@ -87,30 +88,24 @@ export function useLuggagesData({ client, tripId, recordFailure, realtime }: Lug
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setLuggages],
   );
 
   const updateLuggage = useCallback(
     (id: string, patch: Partial<Luggage>) => {
-      let anterior: Luggage | undefined;
-
       const escrever = () => {
-        setLuggages(prev => {
-          anterior = prev.find(x => x.id === id);
-          if (!anterior) return prev;
-          return prev.map(x => (x.id === id ? { ...x, ...patch } : x));
-        });
-
+        const anterior = readLuggages().find(x => x.id === id);
         if (!anterior) return;
         const atualizado = { ...anterior, ...patch };
+        setLuggages(prev => prev.map(x => (x.id === id ? atualizado : x)));
 
         client
           .from('luggages')
           .update(luggageToInsert(atualizado))
           .eq('id', id)
           .then(({ error }) => {
-            if (!error || !anterior) return;
-            setLuggages(prev => prev.map(x => (x.id === id ? anterior! : x)));
+            if (!error) return;
+            setLuggages(prev => prev.map(x => (x.id === id ? anterior : x)));
             recordFailure({
               entity: 'Bagagem',
               operation: 'atualizar',
@@ -122,28 +117,23 @@ export function useLuggagesData({ client, tripId, recordFailure, realtime }: Lug
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setLuggages, readLuggages],
   );
 
   const deleteLuggage = useCallback(
     (id: string) => {
-      let removido: Luggage | undefined;
-
       const escrever = () => {
-        setLuggages(prev => {
-          removido = prev.find(x => x.id === id);
-          return prev.filter(x => x.id !== id);
-        });
-
+        const removido = readLuggages().find(x => x.id === id);
         if (!removido) return;
+        setLuggages(prev => prev.filter(x => x.id !== id));
 
         client
           .from('luggages')
           .delete()
           .eq('id', id)
           .then(({ error }) => {
-            if (!error || !removido) return;
-            setLuggages(prev => [...prev, removido!]);
+            if (!error) return;
+            setLuggages(prev => [...prev, removido]);
             recordFailure({
               entity: 'Bagagem',
               operation: 'excluir',
@@ -155,7 +145,7 @@ export function useLuggagesData({ client, tripId, recordFailure, realtime }: Lug
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setLuggages, readLuggages],
   );
 
   return {

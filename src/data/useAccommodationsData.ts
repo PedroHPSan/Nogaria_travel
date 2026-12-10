@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Accommodation } from '../types/database.types';
 import type { WriteFailure } from './useWriteFailures';
+import { useSyncedState } from './useSyncedState';
 import type { SupabaseLike } from './useTripsData';
 import type { RealtimeClientLike } from './useRealtimeTable';
 import { useRealtimeTable } from './useRealtimeTable';
@@ -15,7 +16,7 @@ export interface AccommodationsDataDeps {
 }
 
 export function useAccommodationsData({ client, tripId, recordFailure, realtime }: AccommodationsDataDeps) {
-  const [accommodations, setAccommodations] = useState<Accommodation[]>([]);
+  const [accommodations, setAccommodations, readAccommodations] = useSyncedState<Accommodation[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -45,7 +46,7 @@ export function useAccommodationsData({ client, tripId, recordFailure, realtime 
     return () => {
       cancelado = true;
     };
-  }, [client, tripId]);
+  }, [client, tripId, setAccommodations]);
 
   useRealtimeTable<AccommodationRow>({
     client: realtime ?? null,
@@ -87,30 +88,24 @@ export function useAccommodationsData({ client, tripId, recordFailure, realtime 
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setAccommodations],
   );
 
   const updateAccommodation = useCallback(
     (id: string, patch: Partial<Accommodation>) => {
-      let anterior: Accommodation | undefined;
-
       const escrever = () => {
-        setAccommodations(prev => {
-          anterior = prev.find(x => x.id === id);
-          if (!anterior) return prev;
-          return prev.map(x => (x.id === id ? { ...x, ...patch } : x));
-        });
-
+        const anterior = readAccommodations().find(x => x.id === id);
         if (!anterior) return;
         const atualizado = { ...anterior, ...patch };
+        setAccommodations(prev => prev.map(x => (x.id === id ? atualizado : x)));
 
         client
           .from('accommodations')
           .update(accommodationToInsert(atualizado))
           .eq('id', id)
           .then(({ error }) => {
-            if (!error || !anterior) return;
-            setAccommodations(prev => prev.map(x => (x.id === id ? anterior! : x)));
+            if (!error) return;
+            setAccommodations(prev => prev.map(x => (x.id === id ? anterior : x)));
             recordFailure({
               entity: 'Hospedagem',
               operation: 'atualizar',
@@ -122,28 +117,23 @@ export function useAccommodationsData({ client, tripId, recordFailure, realtime 
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setAccommodations, readAccommodations],
   );
 
   const deleteAccommodation = useCallback(
     (id: string) => {
-      let removido: Accommodation | undefined;
-
       const escrever = () => {
-        setAccommodations(prev => {
-          removido = prev.find(x => x.id === id);
-          return prev.filter(x => x.id !== id);
-        });
-
+        const removido = readAccommodations().find(x => x.id === id);
         if (!removido) return;
+        setAccommodations(prev => prev.filter(x => x.id !== id));
 
         client
           .from('accommodations')
           .delete()
           .eq('id', id)
           .then(({ error }) => {
-            if (!error || !removido) return;
-            setAccommodations(prev => [...prev, removido!]);
+            if (!error) return;
+            setAccommodations(prev => [...prev, removido]);
             recordFailure({
               entity: 'Hospedagem',
               operation: 'excluir',
@@ -155,7 +145,7 @@ export function useAccommodationsData({ client, tripId, recordFailure, realtime 
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setAccommodations, readAccommodations],
   );
 
   return {

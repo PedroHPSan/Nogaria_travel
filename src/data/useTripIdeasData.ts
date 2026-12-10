@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { TripIdea } from '../types/database.types';
 import type { WriteFailure } from './useWriteFailures';
+import { useSyncedState } from './useSyncedState';
 import type { SupabaseLike } from './useTripsData';
 import type { RealtimeClientLike } from './useRealtimeTable';
 import { useRealtimeTable } from './useRealtimeTable';
@@ -15,7 +16,7 @@ export interface TripIdeasDataDeps {
 }
 
 export function useTripIdeasData({ client, tripId, recordFailure, realtime }: TripIdeasDataDeps) {
-  const [ideas, setIdeas] = useState<TripIdea[]>([]);
+  const [ideas, setIdeas, readIdeas] = useSyncedState<TripIdea[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -43,7 +44,7 @@ export function useTripIdeasData({ client, tripId, recordFailure, realtime }: Tr
     return () => {
       cancelado = true;
     };
-  }, [client, tripId]);
+  }, [client, tripId, setIdeas]);
 
   useRealtimeTable<TripIdeaRow>({
     client: realtime ?? null,
@@ -85,30 +86,24 @@ export function useTripIdeasData({ client, tripId, recordFailure, realtime }: Tr
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setIdeas],
   );
 
   const updateIdea = useCallback(
     (id: string, patch: Partial<TripIdea>) => {
-      let anterior: TripIdea | undefined;
-
       const escrever = () => {
-        setIdeas(prev => {
-          anterior = prev.find(x => x.id === id);
-          if (!anterior) return prev;
-          return prev.map(x => (x.id === id ? { ...x, ...patch } : x));
-        });
-
+        const anterior = readIdeas().find(x => x.id === id);
         if (!anterior) return;
         const atualizado = { ...anterior, ...patch };
+        setIdeas(prev => prev.map(x => (x.id === id ? atualizado : x)));
 
         client
           .from('trip_ideas')
           .update(tripIdeaToInsert(atualizado))
           .eq('id', id)
           .then(({ error }) => {
-            if (!error || !anterior) return;
-            setIdeas(prev => prev.map(x => (x.id === id ? anterior! : x)));
+            if (!error) return;
+            setIdeas(prev => prev.map(x => (x.id === id ? anterior : x)));
             recordFailure({
               entity: 'Ideia',
               operation: 'atualizar',
@@ -120,27 +115,22 @@ export function useTripIdeasData({ client, tripId, recordFailure, realtime }: Tr
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setIdeas, readIdeas],
   );
 
   const deleteIdea = useCallback(
     (id: string) => {
-      let removido: TripIdea | undefined;
-
       const escrever = () => {
-        setIdeas(prev => {
-          removido = prev.find(x => x.id === id);
-          return prev.filter(x => x.id !== id);
-        });
-
+        const removido = readIdeas().find(x => x.id === id);
         if (!removido) return;
+        setIdeas(prev => prev.filter(x => x.id !== id));
 
         client
           .from('trip_ideas')
           .delete()
           .eq('id', id)
           .then(({ error }) => {
-            if (!error || !removido) return;
+            if (!error) return;
             setIdeas(prev => [removido!, ...prev]);
             recordFailure({
               entity: 'Ideia',
@@ -153,7 +143,7 @@ export function useTripIdeasData({ client, tripId, recordFailure, realtime }: Tr
 
       escrever();
     },
-    [client, recordFailure],
+    [client, recordFailure, setIdeas, readIdeas],
   );
 
   return { ideas, loading, addIdea, updateIdea, deleteIdea };
