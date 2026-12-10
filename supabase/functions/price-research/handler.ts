@@ -1,7 +1,7 @@
 import type { SupabaseClient } from 'jsr:@supabase/supabase-js@2';
 import { jsonWithCors } from '../_shared/cors.ts';
-import { checkTenantAiQuotaAtomic, estimateCostUsd } from '../_shared/aiProvider.ts';
-import { recordAiUsage } from '../_shared/aiUsage.ts';
+import { checkTenantAiQuotaAtomic, estimateCostUsd, type AiQuotaRpcOnlyClient } from '../_shared/aiProvider.ts';
+import { createAiUsageMeter } from '../_shared/aiUsage.ts';
 import { searchPrices } from './gemini.ts';
 import {
   DEFAULT_AI_MODEL,
@@ -17,13 +17,16 @@ const READ_ONLY_ROLES = new Set(['viewer']);
 export interface PriceResearchDeps {
   checkQuota: typeof checkTenantAiQuotaAtomic;
   search: typeof searchPrices;
-  recordUsage: typeof recordAiUsage;
+  openUsageMeter: typeof createAiUsageMeter;
   geminiApiKey: string | null;
   now: () => Date;
 }
 
 export interface PriceResearchContext {
+  /** Cliente com o JWT do usuário: viagem, filiação e configuração (RLS vale). */
   supabase: SupabaseClient;
+  /** Cliente service_role restrito às RPCs de cota (#120). */
+  quotaClient: AiQuotaRpcOnlyClient;
   userId: string;
   body: PriceResearchRequest;
   corsHeaders: Record<string, string>;
@@ -34,7 +37,7 @@ export interface PriceResearchContext {
  * reserva de cota e da chamada ao Gemini, para que `viewer` não gere custo (#119).
  */
 export async function handlePriceResearch(ctx: PriceResearchContext, deps: PriceResearchDeps): Promise<Response> {
-  const { supabase, userId, body, corsHeaders } = ctx;
+  const { supabase, quotaClient, userId, body, corsHeaders } = ctx;
 
   const { data: trip } = await supabase
     .from('trips')
@@ -81,12 +84,19 @@ export async function handlePriceResearch(ctx: PriceResearchContext, deps: Price
   }
   const modelTemperature = Number(config?.temperature ?? 0.2);
 
-  const guardrail = await deps.checkQuota(supabase, {
+  // Antes da reserva: sem chave não há chamada, e a vaga de RPM/RPD não deve ser ocupada.
+  if (!deps.geminiApiKey) {
+    return jsonWithCors({ error: 'GEMINI_API_KEY não configurada nas secrets do Supabase.' }, corsHeaders, 500);
+  }
+
+  const guardrail = await deps.checkQuota(quotaClient, {
     tenantId,
+    userId,
     rpmLimit: DEFAULT_FREE_TIER_RPM_LIMIT,
     rpdLimit: DEFAULT_FREE_TIER_DAILY_REQUESTS,
     dailyTokenLimit: (config?.daily_token_limit as number | string | null | undefined) ?? DEFAULT_FREE_TIER_DAILY_TOKENS,
     monthlyBudgetUsd: config?.monthly_budget_usd as number | string | null | undefined,
+    requireReservation: true,
   }, now);
   if (!guardrail.allowed) {
     return jsonWithCors(
@@ -96,38 +106,44 @@ export async function handlePriceResearch(ctx: PriceResearchContext, deps: Price
     );
   }
 
-  if (!deps.geminiApiKey) {
-    return jsonWithCors({ error: 'GEMINI_API_KEY não configurada nas secrets do Supabase.' }, corsHeaders, 500);
-  }
-
-  const started = Date.now();
-  const result = await deps.search(body, deps.geminiApiKey, modelName, modelTemperature);
-  const elapsed = Date.now() - started;
-
-  const cost = estimateCostUsd(modelName, { tokensIn: result.tokensIn, tokensOut: result.tokensOut });
-
-  // Os limites de tokens/orçamento acima são recalculados relendo ai_usage_logs, então
-  // um registro que falha desliga o único freio de gasto. A chamada já foi paga: as
-  // cotações seguem para o cliente, e `usage.logged` sinaliza a contabilidade degradada.
-  const logged = await deps.recordUsage(supabase, {
+  // A reserva é fechada em qualquer saída: finalizada com o consumo ou, se a
+  // pesquisa falhou antes disso, liberada (#120).
+  const usageMeter = deps.openUsageMeter(quotaClient, {
     tenantId,
+    reservationId: guardrail.reservationId,
     functionName: 'price_research',
-    provider: 'gemini',
-    model: modelName,
-    tokensIn: result.tokensIn,
-    tokensOut: result.tokensOut,
-    costUsd: cost,
-    latencyMs: elapsed,
   });
+  try {
+    const started = Date.now();
+    const result = await deps.search(body, deps.geminiApiKey, modelName, modelTemperature);
+    const elapsed = Date.now() - started;
 
-  return jsonWithCors({
-    candidates: result.candidates,
-    usage: {
-      tokens_in: result.tokensIn,
-      tokens_out: result.tokensOut,
-      cost_usd: Number(cost.toFixed(6)),
-      elapsed_ms: elapsed,
-      logged,
-    },
-  }, corsHeaders);
+    const cost = estimateCostUsd(modelName, { tokensIn: result.tokensIn, tokensOut: result.tokensOut });
+
+    // Os limites de tokens/orçamento acima são recalculados relendo ai_usage_logs, então
+    // um registro que falha desliga o único freio de gasto. A chamada já foi paga: as
+    // cotações seguem para o cliente, e `usage.logged` sinaliza a contabilidade degradada.
+    usageMeter.add({
+      provider: 'gemini',
+      model: modelName,
+      tokensIn: result.tokensIn,
+      tokensOut: result.tokensOut,
+      costUsd: cost,
+      latencyMs: elapsed,
+    });
+    const logged = await usageMeter.settle();
+
+    return jsonWithCors({
+      candidates: result.candidates,
+      usage: {
+        tokens_in: result.tokensIn,
+        tokens_out: result.tokensOut,
+        cost_usd: Number(cost.toFixed(6)),
+        elapsed_ms: elapsed,
+        logged,
+      },
+    }, corsHeaders);
+  } finally {
+    await usageMeter.settle();
+  }
 }

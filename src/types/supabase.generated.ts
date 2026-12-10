@@ -269,6 +269,35 @@ export type Database = {
           },
         ]
       }
+      ai_quota_reservations: {
+        Row: {
+          created_at: string
+          id: string
+          tenant_id: string
+          user_id: string
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          tenant_id: string
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          tenant_id?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "ai_quota_reservations_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       ai_usage_logs: {
         Row: {
           estimated_cost_usd: number
@@ -2228,6 +2257,7 @@ export type Database = {
           p_latency_ms?: number
           p_model: string
           p_provider: string
+          p_reservation_id: string
           p_tenant_id: string
           p_tokens_input: number
           p_tokens_output: number
@@ -2245,6 +2275,10 @@ export type Database = {
           tenant_id: string
         }[]
       }
+      release_ai_quota: {
+        Args: { p_reservation_id: string }
+        Returns: undefined
+      }
       reserve_ai_quota: {
         Args: {
           p_daily_token_limit: number
@@ -2252,6 +2286,7 @@ export type Database = {
           p_rpd_limit: number
           p_rpm_limit: number
           p_tenant_id: string
+          p_user_id?: string
         }
         Returns: Json
       }

@@ -1,6 +1,6 @@
 import type { SupabaseClient } from 'jsr:@supabase/supabase-js@2';
 import { jsonWithCors } from '../_shared/cors.ts';
-import { recordAiUsage } from '../_shared/aiUsage.ts';
+import { chargePaidUsageOnFailure, type AiUsageIncrement, type AiUsageMeter } from '../_shared/aiUsage.ts';
 import {
   chatWithConfiguredProvider,
   checkTenantAiQuotaAtomic,
@@ -8,6 +8,7 @@ import {
   estimateCostUsd,
   extractDocumentWithConfiguredProvider,
   resolveProvider,
+  type AiQuotaRpcOnlyClient,
   type GuardrailCheckResult,
   type GuardrailDenialReason,
   type ProviderApiKeys,
@@ -57,6 +58,8 @@ export interface TenantAiContext {
   tokensUsedToday: number;
   costUsdThisMonth: number;
   usageReadFailed: boolean;
+  /** Reserva de cota desta requisição (#120); nula quando a checagem negou ou falhou. */
+  reservationId: string | null;
 }
 
 export interface PlannerContext {
@@ -65,6 +68,8 @@ export interface PlannerContext {
   trip: TripRow;
   keys: ProviderApiKeys;
   aiCtx: TenantAiContext;
+  /** Consumo de IA da requisição; fechado uma vez só, no `finally` do index (#120). */
+  usage: AiUsageMeter;
   callerRole: string;
   corsHeaders: Record<string, string>;
 }
@@ -98,7 +103,16 @@ export function applyProviderOverride(
   };
 }
 
-export async function loadTenantAiContext(supabase: SupabaseClient, tenantId: string): Promise<TenantAiContext> {
+/**
+ * Lê a configuração de IA com o JWT do usuário e reserva a cota com o cliente
+ * service_role (`quotaClient`), em nome de `userId` (#120).
+ */
+export async function loadTenantAiContext(
+  supabase: SupabaseClient,
+  quotaClient: AiQuotaRpcOnlyClient,
+  tenantId: string,
+  userId: string,
+): Promise<TenantAiContext> {
   const now = new Date();
   const cfgRes = await supabase
     .from('ai_provider_configs')
@@ -110,12 +124,14 @@ export async function loadTenantAiContext(supabase: SupabaseClient, tenantId: st
     .maybeSingle();
 
   const cfg = cfgRes.data;
-  const quota = await checkTenantAiQuotaAtomic(supabase, {
+  const quota = await checkTenantAiQuotaAtomic(quotaClient, {
     tenantId,
+    userId,
     rpmLimit: PLANNER_RPM_LIMIT,
     rpdLimit: PLANNER_RPD_LIMIT,
     dailyTokenLimit: cfg?.daily_token_limit,
     monthlyBudgetUsd: cfg?.monthly_budget_usd,
+    requireReservation: true,
   }, now);
 
   const usageReadFailed = !quota.allowed && quota.httpStatus === 503;
@@ -133,32 +149,8 @@ export async function loadTenantAiContext(supabase: SupabaseClient, tenantId: st
     tokensUsedToday: quota.tokensUsedToday ?? 0,
     costUsdThisMonth: quota.costUsdThisMonth ?? 0,
     usageReadFailed,
+    reservationId: quota.allowed ? quota.reservationId : null,
   };
-}
-
-async function recordUsageLog(
-  supabase: SupabaseClient,
-  input: {
-    tenantId: string;
-    provider: string;
-    model: string;
-    action: string;
-    tokensIn: number;
-    tokensOut: number;
-    costUsd: number;
-  },
-): Promise<void> {
-  // Via RPC: `viewer` roda as ações de leitura do planejador e precisa contar
-  // na cota do tenant, mas a RLS de ai_usage_logs barra o insert dele (#119).
-  await recordAiUsage(supabase, {
-    tenantId: input.tenantId,
-    functionName: `itinerary_planner:${input.action}`,
-    provider: input.provider,
-    model: input.model,
-    tokensIn: input.tokensIn,
-    tokensOut: input.tokensOut,
-    costUsd: input.costUsd,
-  });
 }
 
 function validateScratchFreeText(params: TripPlanningParams, corsHeaders: Record<string, string>): Response | null {
@@ -265,11 +257,10 @@ async function runPdfGrounding(
     const webRes = await groundedSearch({ apiKey: ctx.keys.geminiApiKey, model: DEFAULT_GEMINI_MODEL, query });
     const urls = sanitizeUrlList(webRes.sources, 5);
     const costUsd = estimateCostUsd(DEFAULT_GEMINI_MODEL, webRes.usage);
-    await recordUsageLog(ctx.supabase, {
-      tenantId: ctx.trip.tenant_id,
+    // Entra na mesma linha de uso do import_pdf: a reserva é de uso único (#120).
+    ctx.usage.add({
       provider: 'gemini',
       model: DEFAULT_GEMINI_MODEL,
-      action: 'import_pdf_grounding',
       tokensIn: webRes.usage.tokensIn,
       tokensOut: webRes.usage.tokensOut,
       costUsd,
@@ -363,11 +354,9 @@ export async function handleImportPdf(ctx: PlannerContext, body: Record<string, 
     base64: toBase64(loaded.bytes),
     prompt: PDF_ITINERARY_EXTRACTION_PROMPT,
   });
-  await recordUsageLog(ctx.supabase, {
-    tenantId: ctx.trip.tenant_id,
+  ctx.usage.add({
     provider: extractedRes.provider,
     model: extractedRes.model,
-    action: 'import_pdf',
     tokensIn: extractedRes.tokensIn,
     tokensOut: extractedRes.tokensOut,
     costUsd: extractedRes.costUsd,
@@ -502,7 +491,17 @@ export async function handleGenerateDraftBlock(ctx: PlannerContext, body: Record
   const webFactsSummary = webRes.succeeded
     ? `${webRes.text}\nFontes: ${sanitizeUrlList(webRes.sources).join(', ')}`
     : 'Pesquisa web indisponível no momento — marque todos os itens como provenance="estimated" e time_is_estimated=true.';
-  const llmRes = await chatWithConfiguredProvider({
+  // O grounding já foi cobrado: se o LLM lançar, ele precisa contar na cota (#120).
+  const groundingUsage = (): AiUsageIncrement | null => (webRes.succeeded
+    ? {
+        provider: 'gemini',
+        model: DEFAULT_GEMINI_MODEL,
+        tokensIn: webRes.usage.tokensIn,
+        tokensOut: webRes.usage.tokensOut,
+        costUsd: estimateCostUsd(DEFAULT_GEMINI_MODEL, webRes.usage),
+      }
+    : null);
+  const llmRes = await chargePaidUsageOnFailure(ctx.usage, groundingUsage, () => chatWithConfiguredProvider({
     config: applyProviderOverride(ctx.aiCtx.config, body.provider_override ?? body.provider_config ?? savedOverride, ctx.callerRole),
     keys: ctx.keys,
     systemPrompt: buildBlockPlannerSystemPrompt({ destination: ctx.trip.destination_main, startDate: ctx.trip.start_date, endDate: ctx.trip.end_date, currency: ctx.trip.currency_base, minorsSummary: blockCtx.minorsSummary }),
@@ -510,7 +509,7 @@ export async function handleGenerateDraftBlock(ctx: PlannerContext, body: Record
     userText: buildBlockUserPrompt({ blockDates, params, confirmedSummary: blockCtx.confirmedSummary, webFactsSummary }),
     tools: [],
     executeTool: async () => ({}),
-  });
+  }));
   return persistGeneratedBlock(ctx, { session, sessionId, blockDates, webRes, llmRes });
 }
 
@@ -540,11 +539,9 @@ async function persistGeneratedBlock(
   const blockCostUsd = Number((input.llmRes.costUsd + estimateCostUsd(DEFAULT_GEMINI_MODEL, input.webRes.usage)).toFixed(6));
   const tokensIn = input.webRes.usage.tokensIn + input.llmRes.usage.tokensIn;
   const tokensOut = input.webRes.usage.tokensOut + input.llmRes.usage.tokensOut;
-  await recordUsageLog(ctx.supabase, {
-    tenantId: ctx.trip.tenant_id,
+  ctx.usage.add({
     provider: input.llmRes.provider,
     model: input.llmRes.model,
-    action: 'generate_draft_block',
     tokensIn,
     tokensOut,
     costUsd: blockCostUsd,

@@ -341,6 +341,8 @@ export type AtomicQuotaCheckResult =
       allowed: true;
       remainingBudgetUsd: number | null;
       remainingDailyTokens: number | null;
+      /** Reserva emitida por `reserve_ai_quota` (#120); nula sem `userId` (bot) e no fallback legado. */
+      reservationId: string | null;
       tokensUsedToday?: number;
       costUsdThisMonth?: number;
     }
@@ -359,6 +361,25 @@ export interface CheckTenantAiQuotaInput {
   rpdLimit?: number | null | undefined;
   dailyTokenLimit?: number | string | null | undefined;
   monthlyBudgetUsd?: number | string | null | undefined;
+  /**
+   * Functions web só registram uso com a reserva (#120): sem ela a chamada
+   * ficaria fora da cota, então a checagem falha fechada (503).
+   */
+  requireReservation?: boolean;
+  /**
+   * Usuário em nome de quem a reserva é emitida (`p_user_id`). As functions web
+   * reservam com service_role (`createQuotaRpcClient`) depois de autenticar o
+   * JWT; a RPC confere a filiação dele ao tenant. Sem ele (bot), não há reserva.
+   */
+  userId?: string;
+}
+
+/** Cliente que só chama RPCs — o de `createQuotaRpcClient` nas functions web. */
+export interface AiQuotaRpcOnlyClient {
+  rpc: (
+    fn: string,
+    params: Record<string, unknown>,
+  ) => PromiseLike<{ data: unknown; error: { message: string } | null }>;
 }
 
 export interface AiQuotaFallbackClient {
@@ -431,6 +452,7 @@ function resolveNormalizedQuotaLimits(input: CheckTenantAiQuotaInput) {
 function mapRpcQuotaPayload(
   rawData: unknown,
   limits: ReturnType<typeof resolveNormalizedQuotaLimits>,
+  requireReservation: boolean,
 ): AtomicQuotaCheckResult {
   const candidate = Array.isArray(rawData) ? rawData[0] : rawData;
   if (!candidate || typeof candidate !== 'object') return QUOTA_UNAVAILABLE_RESULT;
@@ -440,10 +462,13 @@ function mapRpcQuotaPayload(
   const tokensUsedToday = toOptionalNumber(row.tokens_used_today ?? row.tokensUsedToday);
   const costUsdThisMonth = toOptionalNumber(row.cost_usd_this_month ?? row.costUsdThisMonth);
   if (row.allowed) {
+    const reservationId = typeof row.reservation_id === 'string' && row.reservation_id ? row.reservation_id : null;
+    if (requireReservation && !reservationId) return QUOTA_UNAVAILABLE_RESULT;
     return {
       allowed: true,
       remainingBudgetUsd: toNullableNumber(row.remaining_budget_usd ?? row.remainingBudgetUsd),
       remainingDailyTokens: toNullableNumber(row.remaining_daily_tokens ?? row.remainingDailyTokens),
+      reservationId,
       ...(tokensUsedToday !== undefined ? { tokensUsedToday } : {}),
       ...(costUsdThisMonth !== undefined ? { costUsdThisMonth } : {}),
     };
@@ -508,6 +533,7 @@ export async function checkRateLimitAndQuota(
     allowed: true,
     remainingBudgetUsd: res.remainingBudgetUsd,
     remainingDailyTokens: res.remainingDailyTokens,
+    reservationId: null,
     tokensUsedToday: summary.tokensUsedToday,
     costUsdThisMonth: summary.costUsdThisMonth,
   };
@@ -515,11 +541,13 @@ export async function checkRateLimitAndQuota(
 
 /** Reserva e valida quota de IA atomicamente via RPC `reserve_ai_quota` (fail-closed em erro). */
 export async function checkTenantAiQuotaAtomic(
-  supabase: SupabaseClient | AiQuotaFallbackClient,
+  supabase: SupabaseClient | AiQuotaFallbackClient | AiQuotaRpcOnlyClient,
   input: CheckTenantAiQuotaInput,
   now: Date = new Date(),
 ): Promise<AtomicQuotaCheckResult> {
   if (typeof supabase.rpc !== 'function') {
+    // A leitura legada não emite reserva: quem precisa dela falha fechado.
+    if (input.requireReservation || !('from' in supabase)) return QUOTA_UNAVAILABLE_RESULT;
     return checkRateLimitAndQuota(supabase, input, now);
   }
 
@@ -531,12 +559,13 @@ export async function checkTenantAiQuotaAtomic(
       p_rpd_limit: limits.rpdLimit,
       p_daily_token_limit: limits.dailyTokenLimit,
       p_monthly_budget_usd: limits.monthlyBudgetUsd,
+      ...(input.userId ? { p_user_id: input.userId } : {}),
     });
     if (error) {
       console.error(`[aiProvider] Falha na RPC reserve_ai_quota (tenant ${input.tenantId}):`, error.message);
       return QUOTA_UNAVAILABLE_RESULT;
     }
-    return mapRpcQuotaPayload(data, limits);
+    return mapRpcQuotaPayload(data, limits, input.requireReservation === true);
   } catch (err) {
     console.error(`[aiProvider] Exceção na RPC reserve_ai_quota (tenant ${input.tenantId}):`, err);
     return QUOTA_UNAVAILABLE_RESULT;

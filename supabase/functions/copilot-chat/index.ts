@@ -4,6 +4,7 @@
 // do service role do webhook — aqui não há telefone, então a autorização por
 // tenant/trip vem inteiramente de is_tenant_member/is_trip_member.
 import { createClient } from 'jsr:@supabase/supabase-js@2';
+import { createQuotaRpcClient } from '../_shared/quotaClient.ts';
 import { buildCorsHeaders, jsonWithCors, mapSafeAiErrorToResponse } from '../_shared/cors.ts';
 import { resolveGeminiModel } from '../_shared/gemini.ts';
 import {
@@ -14,7 +15,7 @@ import {
   estimateCostUsd,
 } from '../_shared/aiProvider.ts';
 import { evaluateUserMessageSecurity, sanitizeChatHistory } from '../_shared/aiSecurityGuard.ts';
-import { recordAiUsage } from '../_shared/aiUsage.ts';
+import { chargePaidUsageOnFailure, createAiUsageMeter } from '../_shared/aiUsage.ts';
 import { createToolExecutor, TOOL_DECLARATIONS } from '../_shared/tripTools.ts';
 import { localDateIso, type ParticipantRow } from '../_shared/tripContext.ts';
 
@@ -104,6 +105,11 @@ Deno.serve(async request => {
     if (!supabaseAnonKey) {
       return jsonWithCors({ error: 'Configuração do servidor incompleta: chave anônima do Supabase ausente.' }, corsHeaders, 500);
     }
+    // Cota de IA (reserva/registro) só com service_role (#120); o resto usa o JWT.
+    const quotaClient = createQuotaRpcClient();
+    if (!quotaClient) {
+      return jsonWithCors({ error: 'Configuração do servidor incompleta: chave de serviço do Supabase ausente.' }, corsHeaders, 500);
+    }
 
     const supabase = createClient(
       Deno.env.get('SUPABASE_URL')!,
@@ -185,12 +191,19 @@ Deno.serve(async request => {
         .maybeSingle(),
     ]);
 
-    const budget = await checkTenantAiQuotaAtomic(supabase, {
+    const geminiApiKey = Deno.env.get('GEMINI_API_KEY') ?? null;
+    const claudeApiKey = Deno.env.get('ANTHROPIC_API_KEY') ?? null;
+    // Antes da reserva: sem chave não há chamada, e a vaga de RPM/RPD não deve ser ocupada.
+    if (!geminiApiKey) return jsonWithCors({ error: 'GEMINI_API_KEY não configurada nas secrets do Supabase.' }, corsHeaders, 500);
+
+    const budget = await checkTenantAiQuotaAtomic(quotaClient, {
       tenantId: trip.tenant_id,
+      userId: user.id,
       rpmLimit: DEFAULT_AI_RPM_LIMIT,
       rpdLimit: DEFAULT_AI_RPD_LIMIT,
       dailyTokenLimit: aiConfigRes.data?.daily_token_limit,
       monthlyBudgetUsd: aiConfigRes.data?.monthly_budget_usd,
+      requireReservation: true,
     }, now);
     if (!budget.allowed) {
       return jsonWithCors(
@@ -203,10 +216,6 @@ Deno.serve(async request => {
     const participants = (participantsRes.data ?? []) as ParticipantRow[];
     const timeZone = whatsappConfigRes.data?.timezone ?? 'America/Sao_Paulo';
 
-    const geminiApiKey = Deno.env.get('GEMINI_API_KEY') ?? null;
-    const claudeApiKey = Deno.env.get('ANTHROPIC_API_KEY') ?? null;
-    if (!geminiApiKey) return jsonWithCors({ error: 'GEMINI_API_KEY não configurada nas secrets do Supabase.' }, corsHeaders, 500);
-
     const toolsForCaller = membership.role === 'viewer'
       ? WEB_TOOLS.filter(t => !MUTATING_WEB_TOOLS.has(t.name))
       : WEB_TOOLS;
@@ -214,68 +223,82 @@ Deno.serve(async request => {
     let extraTokensIn = 0;
     let extraTokensOut = 0;
     let extraCostUsd = 0;
+    let extraModel = '';
 
-    const startedAt = Date.now();
-    const { text, usage, provider, model, costUsd } = await chatWithConfiguredProvider({
-      config: aiConfigRes.data ?? { provider: 'gemini', model_name: null, temperature: 0.3 },
-      keys: { geminiApiKey, claudeApiKey },
-      systemPrompt: buildWebSystemPrompt(trip, participants, now, timeZone),
-      history,
-      userText: sec.sanitizedText,
-      tools: toolsForCaller,
-      executeTool: createToolExecutor({
-        supabase,
-        tenantId: trip.tenant_id,
-        tripId: trip.id,
-        // UTC puro rolava o dia cedo demais em fuso atrás de UTC (Orlando):
-        // às 20h/21h locais o bot já achava que era o dia seguinte.
-        todayIso: localDateIso(now, timeZone),
-        participants,
-        timeZone,
-        // Sem telefone no web: identifica a pendência de confirmação por usuário.
-        senderPhone: `web:${user.id}`,
-        // Sem fan-out de WhatsApp no web — phoneNumberId fica vazio.
-        phoneNumberId: '',
-        metaAccessToken: '',
-        googleMapsApiKey: Deno.env.get('GOOGLE_MAPS_API_KEY') ?? null,
-        geminiApiKey,
-        geminiModel: resolveGeminiModel(aiConfigRes.data?.model_name),
-        tripCurrencyBase: (trip.currency_base === 'EUR' || trip.currency_base === 'BRL' ? trip.currency_base : 'USD'),
-        callerRole: membership.role,
-        onExtraUsage: u => {
-          extraTokensIn += u.tokensIn;
-          extraTokensOut += u.tokensOut;
-          extraCostUsd += estimateCostUsd(u.model, u);
-        },
-      }),
-    });
-    const elapsed = Date.now() - startedAt;
-
-    const totalTokensIn = usage.tokensIn + extraTokensIn;
-    const totalTokensOut = usage.tokensOut + extraTokensOut;
-    const totalCostUsd = Number((costUsd + extraCostUsd).toFixed(6));
-
-    // Via RPC, não insert direto: a RLS de ai_usage_logs barra `viewer`, que
-    // usa o copiloto em modo leitura e precisa contar na cota do tenant (#119).
-    // A resposta já foi gerada e vai ser devolvida de qualquer forma — falha
-    // de registro é logada dentro de recordAiUsage, não descarta a resposta.
-    await recordAiUsage(supabase, {
+    // A reserva é fechada em qualquer saída: finalizada com o consumo ou, se a
+    // chamada falhou antes disso, liberada (#120).
+    const usageMeter = createAiUsageMeter(quotaClient, {
       tenantId: trip.tenant_id,
+      reservationId: budget.reservationId,
       functionName: 'copilot_web',
-      provider,
-      model,
-      tokensIn: totalTokensIn,
-      tokensOut: totalTokensOut,
-      costUsd: totalCostUsd,
-      latencyMs: elapsed,
-      toolRounds: usage.toolRounds,
-      toolsCalled: usage.toolsCalled,
     });
+    try {
+      const startedAt = Date.now();
+      // Tools podem fazer chamadas pagas (onExtraUsage) antes de a rodada principal
+      // lançar; esse consumo conta na cota em vez de a reserva ser liberada (#120).
+      const extraUsageSoFar = () => (extraModel
+        ? { provider: 'gemini', model: extraModel, tokensIn: extraTokensIn, tokensOut: extraTokensOut, costUsd: extraCostUsd }
+        : null);
+      const { text, usage, provider, model, costUsd } = await chargePaidUsageOnFailure(usageMeter, extraUsageSoFar, () => chatWithConfiguredProvider({
+        config: aiConfigRes.data ?? { provider: 'gemini', model_name: null, temperature: 0.3 },
+        keys: { geminiApiKey, claudeApiKey },
+        systemPrompt: buildWebSystemPrompt(trip, participants, now, timeZone),
+        history,
+        userText: sec.sanitizedText,
+        tools: toolsForCaller,
+        executeTool: createToolExecutor({
+          supabase,
+          tenantId: trip.tenant_id,
+          tripId: trip.id,
+          // UTC puro rolava o dia cedo demais em fuso atrás de UTC (Orlando):
+          // às 20h/21h locais o bot já achava que era o dia seguinte.
+          todayIso: localDateIso(now, timeZone),
+          participants,
+          timeZone,
+          // Sem telefone no web: identifica a pendência de confirmação por usuário.
+          senderPhone: `web:${user.id}`,
+          // Sem fan-out de WhatsApp no web — phoneNumberId fica vazio.
+          phoneNumberId: '',
+          metaAccessToken: '',
+          googleMapsApiKey: Deno.env.get('GOOGLE_MAPS_API_KEY') ?? null,
+          geminiApiKey,
+          geminiModel: resolveGeminiModel(aiConfigRes.data?.model_name),
+          tripCurrencyBase: (trip.currency_base === 'EUR' || trip.currency_base === 'BRL' ? trip.currency_base : 'USD'),
+          callerRole: membership.role,
+          onExtraUsage: u => {
+            extraTokensIn += u.tokensIn;
+            extraTokensOut += u.tokensOut;
+            extraCostUsd += estimateCostUsd(u.model, u);
+            extraModel = u.model;
+          },
+        }),
+      }));
+      const elapsed = Date.now() - startedAt;
 
-    return jsonWithCors({
-      text,
-      usage: { tokens_in: totalTokensIn, tokens_out: totalTokensOut, cost_usd: totalCostUsd },
-    }, corsHeaders);
+      const totalTokensIn = usage.tokensIn + extraTokensIn;
+      const totalTokensOut = usage.tokensOut + extraTokensOut;
+      const totalCostUsd = Number((costUsd + extraCostUsd).toFixed(6));
+
+      // A resposta já foi gerada e vai ser devolvida de qualquer forma — falha
+      // de registro é logada dentro de aiUsage, não descarta a resposta.
+      usageMeter.add({
+        provider,
+        model,
+        tokensIn: totalTokensIn,
+        tokensOut: totalTokensOut,
+        costUsd: totalCostUsd,
+        latencyMs: elapsed,
+        toolRounds: usage.toolRounds,
+        toolsCalled: usage.toolsCalled,
+      });
+
+      return jsonWithCors({
+        text,
+        usage: { tokens_in: totalTokensIn, tokens_out: totalTokensOut, cost_usd: totalCostUsd },
+      }, corsHeaders);
+    } finally {
+      await usageMeter.settle();
+    }
   } catch (error) {
     console.error('[copilot-chat] Erro interno inesperado:', error);
     return mapSafeAiErrorToResponse(error, corsHeaders);
