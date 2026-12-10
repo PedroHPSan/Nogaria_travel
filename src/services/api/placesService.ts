@@ -1,45 +1,12 @@
-import { z } from 'zod';
 import { todayLocalIso } from '../dateUtils';
 
-const GooglePlaceResultSchema = z
-  .object({
-    place_id: z.string(),
-    name: z.string(),
-    formatted_address: z.string().optional(),
-    vicinity: z.string().optional(),
-    rating: z.number().optional(),
-    user_ratings_total: z.number().optional(),
-    opening_hours: z
-      .object({
-        open_now: z.boolean().optional(),
-      })
-      .passthrough()
-      .optional(),
-    types: z.array(z.string()).optional(),
-    price_level: z.number().optional(),
-  })
-  .passthrough();
-
-const GooglePlacesResponseSchema = z
-  .object({
-    status: z.string(),
-    error_message: z.string().optional(),
-    results: z.array(GooglePlaceResultSchema).optional(),
-  })
-  .passthrough();
-
-type GooglePlaceResult = z.infer<typeof GooglePlaceResultSchema>;
-
-function parseGooglePlacesResponse(raw: unknown): GooglePlaceResult[] {
-  const parsed = GooglePlacesResponseSchema.safeParse(raw);
-  if (!parsed.success) {
-    throw new Error('Resposta inválida da API do Google Places.');
-  }
-  if (parsed.data.status !== 'OK' && parsed.data.status !== 'ZERO_RESULTS') {
-    throw new Error(parsed.data.error_message || `Status Google: ${parsed.data.status}`);
-  }
-  return parsed.data.results ?? [];
-}
+/*
+ * Catálogo curado, sem consulta ao vivo. A busca no Google Places pelo navegador
+ * foi removida (#125): uma env `VITE_*` com a chave embutiria uma credencial
+ * faturável no bundle, e o endpoint nem funcionava no navegador (CORS +
+ * `connect-src` da CSP em vercel.json). Busca ao vivo, se voltar, roda no
+ * servidor (edge function), como `financeAndPlacesTools.ts` já faz no bot.
+ */
 
 export interface StorePlace {
   placeId: string;
@@ -95,7 +62,6 @@ export interface QuotaStatus {
 
 const GOOGLE_MAX_DAILY = 50;
 const RAPIDAPI_MAX_DAILY = 20;
-const CACHE_KEY_PREFIX = 'nogaria_places_cache_';
 const QUOTA_KEY = 'nogaria_api_quota_usage';
 
 function getTodayString(): string {
@@ -137,126 +103,15 @@ export function getLocalQuotaStatus(): QuotaStatus {
   };
 }
 
-function incrementLocalQuota(service: 'google' | 'rapidapi'): boolean {
-  const today = getTodayString();
-  let current: StoredQuota = { date: today, google: 0, rapidapi: 0 };
-
-  try {
-    const raw = localStorage.getItem(QUOTA_KEY);
-    if (raw) {
-      const parsed: StoredQuota = JSON.parse(raw);
-      if (parsed.date === today) {
-        current = parsed;
-      }
-    }
-  } catch {
-    // ignore
-  }
-
-  if (service === 'google') {
-    if (current.google >= GOOGLE_MAX_DAILY) return false;
-    current.google += 1;
-  } else {
-    if (current.rapidapi >= RAPIDAPI_MAX_DAILY) return false;
-    current.rapidapi += 1;
-  }
-
-  localStorage.setItem(QUOTA_KEY, JSON.stringify(current));
-  return true;
-}
-
 export async function searchStores(
   query: string,
   destination: string = 'Orlando, FL'
 ): Promise<{ places: StorePlace[]; fromCache: boolean; quota: QuotaStatus }> {
-  const fullQuery = `${query} ${destination}`.trim();
-  const cacheKey = `${CACHE_KEY_PREFIX}${fullQuery.toLowerCase().replace(/\s+/g, '_')}`;
-
-  // 1. Check browser cache (3 days TTL)
-  try {
-    const cachedItem = localStorage.getItem(cacheKey);
-    if (cachedItem) {
-      const { timestamp, data } = JSON.parse(cachedItem);
-      const isStillFresh = Date.now() - timestamp < 1000 * 60 * 60 * 24 * 3;
-      if (isStillFresh && Array.isArray(data)) {
-        return {
-          places: data,
-          fromCache: true,
-          quota: { ...getLocalQuotaStatus(), isCached: true },
-        };
-      }
-    }
-  } catch {
-    // ignore cache read errors
-  }
-
-  // 2. Fetch using Google Places API
-  const googleApiKey =
-    import.meta.env.VITE_GOOGLE_PLACES_API_KEY ||
-    (typeof process !== 'undefined' ? process.env?.GOOGLE_PLACES_API_KEY : '') ||
-    '';
-
-  if (!googleApiKey) {
-    // Fallback offline curated data if no API key is set in frontend
-    return {
-      places: getCuratedFallbackStores(query, destination),
-      fromCache: true,
-      quota: { ...getLocalQuotaStatus(), isCached: true },
-    };
-  }
-
-  // Check quota safety
-  const allowed = incrementLocalQuota('google');
-  if (!allowed) {
-    throw new Error('Limite diário de segurança do Free Tier do Google atingido (50 consultas hoje). Protegendo custos!');
-  }
-
-  try {
-    const url = new URL('https://maps.googleapis.com/maps/api/place/textsearch/json');
-    url.searchParams.set('query', fullQuery);
-    url.searchParams.set('key', googleApiKey);
-
-    const res = await fetch(url.toString());
-    if (!res.ok) throw new Error(`Google API status: ${res.status}`);
-
-    const rawJson: unknown = await res.json();
-    const results = parseGooglePlacesResponse(rawJson);
-
-    const places: StorePlace[] = results.slice(0, 10).map((r) => ({
-      placeId: r.place_id,
-      name: r.name,
-      address: r.formatted_address || r.vicinity || '',
-      rating: r.rating,
-      userRatingsTotal: r.user_ratings_total,
-      isOpenNow: r.opening_hours?.open_now,
-      types: r.types,
-      mapsUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(r.name)}&query_place_id=${r.place_id}`,
-      source: 'google',
-    }));
-
-    // Cache results
-    localStorage.setItem(
-      cacheKey,
-      JSON.stringify({
-        timestamp: Date.now(),
-        data: places,
-      })
-    );
-
-    return {
-      places,
-      fromCache: false,
-      quota: getLocalQuotaStatus(),
-    };
-  } catch {
-    // Fallback gracefully on network / CORS / Quota errors
-    const fallback = getCuratedFallbackStores(query, destination);
-    return {
-      places: fallback,
-      fromCache: true,
-      quota: { ...getLocalQuotaStatus(), isCached: true },
-    };
-  }
+  return {
+    places: getCuratedFallbackStores(query, destination),
+    fromCache: true,
+    quota: { ...getLocalQuotaStatus(), isCached: true },
+  };
 }
 
 function getCuratedFallbackStores(query: string, destination: string): StorePlace[] {
@@ -376,105 +231,11 @@ export async function searchBudgetDining(
   maxPriceLevel: 1 | 2 = 1,
   category: 'all' | 'fast_casual' | 'family_buffet' | 'healthy_cheap' | 'grab_and_go' = 'all'
 ): Promise<{ places: DiningPlace[]; fromCache: boolean; quota: QuotaStatus }> {
-  const cacheKey = `${CACHE_KEY_PREFIX}dining_${destination.toLowerCase().replace(/\s+/g, '_')}_p${maxPriceLevel}_${category}`;
-
-  // 1. Check local cache
-  try {
-    const cachedItem = localStorage.getItem(cacheKey);
-    if (cachedItem) {
-      const { timestamp, data } = JSON.parse(cachedItem);
-      const isStillFresh = Date.now() - timestamp < 1000 * 60 * 60 * 24 * 3;
-      if (isStillFresh && Array.isArray(data)) {
-        return {
-          places: data,
-          fromCache: true,
-          quota: { ...getLocalQuotaStatus(), isCached: true },
-        };
-      }
-    }
-  } catch {
-    // ignore
-  }
-
-  // 2. Fetch using Google Places API if key available, or fallback to specialized curated budget options
-  const googleApiKey =
-    import.meta.env.VITE_GOOGLE_PLACES_API_KEY ||
-    (typeof process !== 'undefined' ? process.env?.GOOGLE_PLACES_API_KEY : '') ||
-    '';
-
-  if (!googleApiKey) {
-    const curated = getCuratedBudgetDining(destination, maxPriceLevel, category);
-    return {
-      places: curated,
-      fromCache: true,
-      quota: { ...getLocalQuotaStatus(), isCached: true },
-    };
-  }
-
-  // Check quota
-  const allowed = incrementLocalQuota('google');
-  if (!allowed) {
-    throw new Error('Limite de segurança diário do Google Places atingido (50 consultas hoje).');
-  }
-
-  try {
-    const queryTerm = maxPriceLevel === 1 ? 'cheap eats affordable restaurants fast casual' : 'restaurants budget friendly';
-    const fullQuery = `${queryTerm} in ${destination}`;
-
-    const url = new URL('https://maps.googleapis.com/maps/api/place/textsearch/json');
-    url.searchParams.set('query', fullQuery);
-    url.searchParams.set('type', 'restaurant');
-    url.searchParams.set('maxprice', String(maxPriceLevel));
-    url.searchParams.set('key', googleApiKey);
-
-    const res = await fetch(url.toString());
-    if (!res.ok) throw new Error(`Google API status: ${res.status}`);
-
-    const rawJson: unknown = await res.json();
-    const results = parseGooglePlacesResponse(rawJson);
-
-    const places: DiningPlace[] = results.slice(0, 10).map((r) => {
-      const pLevel = (r.price_level === 1 ? 1 : r.price_level === 2 ? 2 : 1) as 1 | 2;
-      return {
-        placeId: r.place_id,
-        name: r.name,
-        address: r.formatted_address || r.vicinity || '',
-        cuisine: r.types?.filter((t: string) => t !== 'restaurant' && t !== 'food' && t !== 'point_of_interest').join(', ') || 'Culinária Variada',
-        priceLevel: pLevel,
-        priceEstimate: pLevel === 1 ? '$ (US$ 8 - US$ 14 / pessoa)' : '$$ (US$ 15 - US$ 25 / pessoa)',
-        rating: r.rating,
-        userRatingsTotal: r.user_ratings_total,
-        isOpenNow: r.opening_hours?.open_now,
-        kidFriendly: true,
-        lactoseFreeFriendly: true,
-        budgetSavingTip: 'Pratos fartos e opções de combos individuais com refil.',
-        mapsUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(r.name)}&query_place_id=${r.place_id}`,
-        source: 'google',
-      };
-    });
-
-    // Save cache
-    localStorage.setItem(
-      cacheKey,
-      JSON.stringify({
-        timestamp: Date.now(),
-        data: places,
-      })
-    );
-
-    return {
-      places: places.length > 0 ? places : getCuratedBudgetDining(destination, maxPriceLevel, category),
-      fromCache: false,
-      quota: getLocalQuotaStatus(),
-    };
-  } catch {
-    const fallback = getCuratedBudgetDining(destination, maxPriceLevel, category);
-    return {
-      places: fallback,
-      fromCache: true,
-      quota: { ...getLocalQuotaStatus(), isCached: true },
-    };
-  }
+  return {
+    places: getCuratedBudgetDining(destination, maxPriceLevel, category),
+    fromCache: true,
+    quota: { ...getLocalQuotaStatus(), isCached: true },
+  };
 }
 
 function getCuratedBudgetDining(
@@ -642,107 +403,11 @@ export async function searchHotelServices(
   destination: string = 'Orlando / Kissimmee',
   categoryFilter: 'all' | 'pharmacy' | 'supermarket' | 'gas_station' = 'all'
 ): Promise<{ places: HotelServicePlace[]; fromCache: boolean; quota: QuotaStatus }> {
-  const cacheKey = `${CACHE_KEY_PREFIX}services_${destination.toLowerCase().replace(/\s+/g, '_')}_${categoryFilter}`;
-
-  try {
-    const cachedItem = localStorage.getItem(cacheKey);
-    if (cachedItem) {
-      const { timestamp, data } = JSON.parse(cachedItem);
-      const isStillFresh = Date.now() - timestamp < 1000 * 60 * 60 * 24 * 3;
-      if (isStillFresh && Array.isArray(data)) {
-        return {
-          places: data,
-          fromCache: true,
-          quota: { ...getLocalQuotaStatus(), isCached: true },
-        };
-      }
-    }
-  } catch {
-    // ignore
-  }
-
-  const googleApiKey =
-    import.meta.env.VITE_GOOGLE_PLACES_API_KEY ||
-    (typeof process !== 'undefined' ? process.env?.GOOGLE_PLACES_API_KEY : '') ||
-    '';
-
-  if (!googleApiKey) {
-    const fallback = getCuratedHotelServices(destination, categoryFilter);
-    return {
-      places: fallback,
-      fromCache: true,
-      quota: { ...getLocalQuotaStatus(), isCached: true },
-    };
-  }
-
-  const allowed = incrementLocalQuota('google');
-  if (!allowed) {
-    throw new Error('Limite de segurança diário do Google Places atingido (50 consultas hoje).');
-  }
-
-  try {
-    const queryTerm =
-      categoryFilter === 'pharmacy'
-        ? 'walgreens cvs pharmacy 24 hours'
-        : categoryFilter === 'supermarket'
-        ? 'target walmart supermarket groceries'
-        : categoryFilter === 'gas_station'
-        ? 'wawa gas station convenience'
-        : 'pharmacy supermarket target walgreens';
-
-    const fullQuery = `${queryTerm} in ${destination}`;
-    const url = new URL('https://maps.googleapis.com/maps/api/place/textsearch/json');
-    url.searchParams.set('query', fullQuery);
-    url.searchParams.set('key', googleApiKey);
-
-    const res = await fetch(url.toString());
-    if (!res.ok) throw new Error(`Google API status: ${res.status}`);
-
-    const rawJson: unknown = await res.json();
-    const results = parseGooglePlacesResponse(rawJson);
-
-    const places: HotelServicePlace[] = results.slice(0, 10).map((r) => {
-      const isPharm = r.name.toLowerCase().includes('walgreens') || r.name.toLowerCase().includes('cvs') || r.name.toLowerCase().includes('pharmacy');
-      const isMarket = r.name.toLowerCase().includes('target') || r.name.toLowerCase().includes('walmart') || r.name.toLowerCase().includes('publix');
-      const cat: HotelServicePlace['category'] = isPharm ? 'pharmacy' : isMarket ? 'supermarket' : 'gas_station';
-
-      return {
-        placeId: r.place_id,
-        name: r.name,
-        category: cat,
-        categoryLabel: isPharm ? '💊 Farmácia & Saúde' : isMarket ? '🛒 Supermercado & Snacks' : '⛽ Posto & Conveniência',
-        address: r.formatted_address || r.vicinity || '',
-        rating: r.rating,
-        userRatingsTotal: r.user_ratings_total,
-        isOpenNow: r.opening_hours?.open_now,
-        is24Hours: r.name.toLowerCase().includes('24') || isPharm,
-        urgencyTip: isPharm ? 'Medicamentos infantis, termômetro, curativos e primeiros socorros.' : 'Água mineral, frutas, fraldas, snacks e carrinho guarda-chuva.',
-        mapsUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(r.name)}&query_place_id=${r.place_id}`,
-        source: 'google',
-      };
-    });
-
-    localStorage.setItem(
-      cacheKey,
-      JSON.stringify({
-        timestamp: Date.now(),
-        data: places,
-      })
-    );
-
-    return {
-      places: places.length > 0 ? places : getCuratedHotelServices(destination, categoryFilter),
-      fromCache: false,
-      quota: getLocalQuotaStatus(),
-    };
-  } catch {
-    const fallback = getCuratedHotelServices(destination, categoryFilter);
-    return {
-      places: fallback,
-      fromCache: true,
-      quota: { ...getLocalQuotaStatus(), isCached: true },
-    };
-  }
+  return {
+    places: getCuratedHotelServices(destination, categoryFilter),
+    fromCache: true,
+    quota: { ...getLocalQuotaStatus(), isCached: true },
+  };
 }
 
 function getCuratedHotelServices(
