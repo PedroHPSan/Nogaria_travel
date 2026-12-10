@@ -1,7 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { BaseModal } from './BaseModal';
 import type { PurchaseAssumptions } from '../../types/database.types';
-import { validateAssumptions } from '../../services/purchase/purchaseAssumptions';
+import {
+  DEFAULT_CARD_IOF_PCT,
+  validateAssumptions,
+} from '../../services/purchase/purchaseAssumptions';
 
 interface Props {
   isOpen: boolean;
@@ -29,7 +32,7 @@ type AssumptionsDraft = Omit<PurchaseAssumptions, NumericAssumptionKey> &
 const FIELDS: Array<{ key: NumericAssumptionKey; label: string; hint: string }> = [
   { key: 'usd_brl_rate', label: 'Câmbio USD/BRL', hint: 'cotação usada em toda conversão' },
   { key: 'default_sales_tax_pct', label: 'Sales tax padrão (%)', hint: 'usada quando o estado é desconhecido' },
-  { key: 'card_iof_pct', label: 'IOF do cartão (%)', hint: '3,38 no crédito internacional' },
+  { key: 'card_iof_pct', label: 'IOF do cartão (%)', hint: `${new Intl.NumberFormat('pt-BR').format(DEFAULT_CARD_IOF_PCT)} no crédito internacional` },
   { key: 'card_spread_pct', label: 'Spread do cartão (%)', hint: '0 em Wise/Inter, ~4 em banco tradicional' },
   { key: 'customs_quota_usd_per_person', label: 'Cota por pessoa (US$)', hint: 'US$ 1.000 na chegada aérea' },
   { key: 'customs_excess_tax_pct', label: 'Imposto sobre excedente (%)', hint: '50% sobre o que passa da cota' },

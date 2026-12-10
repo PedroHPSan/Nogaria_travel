@@ -1,4 +1,6 @@
 import type { PurchaseAssumptions } from '../../types/database.types';
+import { IOF_RATE_BY_PAYMENT_METHOD } from '../iof';
+import { round2 } from '../money';
 
 /**
  * Alíquotas de sales tax por estado. Valores de partida, editáveis pelo
@@ -15,6 +17,14 @@ const DEFAULT_SALES_TAX_BY_STATE: Record<string, number> = {
   MT: 0,
 };
 
+/**
+ * IOF do cartão em percentual, derivado da mesma alíquota que a hospedagem e a
+ * DRE usam (`iof.ts`) — um literal aqui divergia (3,38, alíquota anterior ao
+ * Decreto 12.499/2025) e o mesmo gasto no cartão saía com dois custos reais.
+ * `round2` porque 0.035 * 100 em ponto flutuante dá 3.5000000000000004.
+ */
+export const DEFAULT_CARD_IOF_PCT = round2(IOF_RATE_BY_PAYMENT_METHOD.international_card * 100);
+
 export function makeDefaultAssumptions(
   tripId: string,
   today: string,
@@ -27,7 +37,7 @@ export function makeDefaultAssumptions(
     rate_date: today,
     default_sales_tax_pct: 7,
     sales_tax_pct_by_state: { ...DEFAULT_SALES_TAX_BY_STATE },
-    card_iof_pct: 3.38,
+    card_iof_pct: DEFAULT_CARD_IOF_PCT,
     card_spread_pct: 0,
     customs_quota_usd_per_person: 1000,
     customs_excess_tax_pct: 50,

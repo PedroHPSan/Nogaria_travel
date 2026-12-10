@@ -10,7 +10,7 @@ const base = makeDefaultAssumptions('trip-1', '2026-07-26', 5.62);
 describe('makeDefaultAssumptions', () => {
   it('aplica os defaults acordados no spec', () => {
     expect(base.default_sales_tax_pct).toBe(7);
-    expect(base.card_iof_pct).toBe(3.38);
+    expect(base.card_iof_pct).toBe(3.5);
     expect(base.card_spread_pct).toBe(0);
     expect(base.customs_quota_usd_per_person).toBe(1000);
     expect(base.customs_excess_tax_pct).toBe(50);
