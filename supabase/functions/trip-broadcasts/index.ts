@@ -1,5 +1,7 @@
 import { createClient, type SupabaseClient } from 'jsr:@supabase/supabase-js@2';
-import { sendProactiveMessage } from '../_shared/whatsappClient.ts';
+import { sendProactive } from '../_shared/proactiveDelivery.ts';
+import { formatAdvisoryBlock, loadAdvisorySnapshots } from '../_shared/travelAdvisories.ts';
+import { localDateIso } from '../_shared/tripContext.ts';
 import {
   BROADCAST_STALE_AFTER_MINUTES,
   eligibleRecipients,
@@ -9,6 +11,10 @@ import {
   type BroadcastRow,
 } from '../_shared/broadcastScheduler.ts';
 
+// Por quanto tempo um texto retido (janela de 24h fechada) ainda vale ser
+// entregue quando a pessoa tocar no botão do template ou escrever.
+const BROADCAST_HOLD_MINUTES = 16 * 60;
+
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
@@ -17,6 +23,7 @@ type TenantPlanRelation = { plan: string } | { plan: string }[] | null | undefin
 interface ConfigRow {
   tenant_id: string;
   phone_number_id: string | null;
+  timezone: string;
   tenants?: TenantPlanRelation;
 }
 
@@ -25,12 +32,6 @@ function extractTenantPlan(tenants: TenantPlanRelation): string | null {
   return Array.isArray(tenants) ? (tenants[0]?.plan ?? null) : (tenants.plan ?? null);
 }
 
-function proactiveTemplateConfig(): { templateName: string | null; templateLanguage: string } {
-  return {
-    templateName: Deno.env.get('META_WA_FALLBACK_TEMPLATE_NAME') ?? null,
-    templateLanguage: Deno.env.get('META_WA_FALLBACK_TEMPLATE_LANG') ?? 'pt_BR',
-  };
-}
 
 /**
  * Mensagens programadas da viagem (trip_broadcasts): teasers antes do
@@ -59,7 +60,7 @@ Deno.serve(async request => {
 
   const { data: configs, error } = await supabase
     .from('whatsapp_configs')
-    .select('tenant_id, phone_number_id, tenants(plan)')
+    .select('tenant_id, phone_number_id, timezone, tenants(plan)')
     .eq('enabled', true);
   if (error) return json({ error: `Erro ao carregar configs: ${error.message}` }, 500);
 
@@ -104,6 +105,7 @@ async function deliverBroadcastRecipient(
   broadcast: BroadcastRow,
   recipient: BroadcastParticipant,
   metaToken: string,
+  advisoryBlock: string | null,
 ): Promise<'sent' | 'duplicate' | 'failed'> {
   const { data: claim, error: claimErr } = await supabase
     .from('trip_broadcast_deliveries')
@@ -116,15 +118,19 @@ async function deliverBroadcastRecipient(
   }
 
   const phone = recipient.whatsapp_phone!.replace(/\D/g, '');
-  const text = renderBroadcast(broadcast.body, recipient);
+  const rendered = renderBroadcast(broadcast.body, recipient);
+  const text = advisoryBlock ? `${rendered}\n\n${advisoryBlock}` : rendered;
   try {
-    const result = await sendProactiveMessage({
+    const result = await sendProactive({
+      supabase,
+      tenantId: config.tenant_id,
       phoneNumberId: config.phone_number_id,
       accessToken: metaToken,
       to: phone,
       text,
       recipientName: recipient.nickname ?? recipient.full_name,
-      ...proactiveTemplateConfig(),
+      template: { kind: 'daily' },
+      holdMinutes: BROADCAST_HOLD_MINUTES,
     });
     // Telemetria isolada: uma falha aqui não pode apagar a reserva de
     // uma mensagem que de fato saiu (reenviaria na próxima execução).
@@ -137,6 +143,7 @@ async function deliverBroadcastRecipient(
         sender_phone: phone,
         body: text,
         kind: 'broadcast',
+        payload: result.payload,
       });
     } catch (logErr) {
       console.warn('[trip-broadcasts] Envio ok, mas falhou o registro:', logErr);
@@ -152,9 +159,24 @@ async function deliverBroadcastRecipient(
   }
 }
 
+/**
+ * Greves, fechamentos e alertas do radar para a data local da mensagem — a
+ * mensagem do dia é escrita semanas antes, o radar é de agora. Falha de
+ * leitura não segura a mensagem.
+ */
+async function advisoryBlockForBroadcast(supabase: SupabaseClient, broadcast: BroadcastRow, timezone: string): Promise<string | null> {
+  try {
+    const dateIso = localDateIso(new Date(broadcast.send_at), timezone);
+    return formatAdvisoryBlock(await loadAdvisorySnapshots(supabase, broadcast.trip_id, [dateIso]));
+  } catch (err) {
+    console.error(`[trip-broadcasts] Falha ao ler o radar para ${broadcast.id}:`, err);
+    return null;
+  }
+}
+
 async function processTenant(
   supabase: SupabaseClient,
-  config: { tenant_id: string; phone_number_id: string },
+  config: { tenant_id: string; phone_number_id: string; timezone: string },
   now: Date,
   metaToken: string,
 ): Promise<string> {
@@ -199,12 +221,13 @@ async function processTenant(
   const failures: string[] = [];
 
   for (const broadcast of due) {
+    const advisoryBlock = await advisoryBlockForBroadcast(supabase, broadcast, config.timezone);
     for (const recipient of eligibleRecipients(broadcast, byTrip.get(broadcast.trip_id) ?? [])) {
       if (delivered.has(`${broadcast.id}:${recipient.id}`)) {
         skipped++;
         continue;
       }
-      const outcome = await deliverBroadcastRecipient(supabase, config, broadcast, recipient, metaToken);
+      const outcome = await deliverBroadcastRecipient(supabase, config, broadcast, recipient, metaToken, advisoryBlock);
       if (outcome === 'sent') sent++;
       else if (outcome === 'duplicate') skipped++;
       else failures.push(recipient.whatsapp_phone!.replace(/\D/g, ''));

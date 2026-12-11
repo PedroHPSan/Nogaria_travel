@@ -37,6 +37,7 @@ import {
   checkQuota,
   extractDeliveryStatuses,
   loadTenantAiAndBudget,
+  extractIncomingMessages,
   processDeliveryStatuses,
   processMessages,
   verifyWhatsappSignature,
@@ -458,6 +459,53 @@ describe('buildSystemPrompt — pré-carregamento do dia', () => {
     const prompt = buildSystemPrompt(ctx, '2026-08-25', 'America/New_York', new Date('2026-08-25T15:00:00Z'));
     expect(prompt).toContain('Agora é terça-feira, 2026-08-25, 11:00 (horário local, fuso America/New_York)');
     expect(prompt).toContain('nunca calcule nenhum deles por conta própria');
+  });
+
+  it('dá ao bot as cidades, o radar de notícias e a mensagem programada do dia (para responder sobre a dica que ele mesmo mandou)', () => {
+    const prompt = buildSystemPrompt(
+      {
+        ...ctx,
+        todayItems: [{ time_start: '10:00:00', title: 'Catedral Primada', city: 'Toledo' }],
+        tomorrowCities: ['Cartagena'],
+        advisories: [
+          {
+            city: 'Toledo',
+            for_date: '2026-08-25',
+            fetched_at: '2026-08-25T10:00:00Z',
+            items: [{ category: 'closure', severity: 'warning', title: 'Alcázar fechado', summary: 'Obras até sexta.', source: 'Prefeitura', published: '2026-08-24' }],
+          },
+        ],
+        dayBroadcasts: [{ sendAt: '2026-08-25T07:20:00Z', body: '🏰 *Bom dia de Toledo, {nome}!*\nProcurem o *Transparente*.', participantIds: [] }],
+      },
+      '2026-08-25',
+      'America/New_York',
+      new Date('2026-08-25T15:00:00Z'),
+      { id: '3', full_name: 'Gabriela', nickname: 'Gabi', is_minor: false, height_cm: 100, whatsapp_phone: null, can_manage_itinerary: false, can_manage_budget: false },
+    );
+
+    expect(prompt).toContain('Cidades do roteiro: hoje Toledo; amanhã Cartagena.');
+    expect(prompt).toContain('[warning] 2026-08-25 Toledo: Alcázar fechado — Obras até sexta. (fonte: Prefeitura, 2026-08-24)');
+    expect(prompt).toContain('2026-08-25 07:20 UTC: 🏰 Bom dia de Toledo, Gabi! Procurem o Transparente.');
+    expect(prompt).toContain('Guia local:');
+  });
+
+  it('mensagem programada dirigida a outra pessoa não entra no prompt de quem está conversando; menor não vê nenhuma', () => {
+    const withBroadcasts = {
+      ...ctx,
+      dayBroadcasts: [
+        { sendAt: '2026-08-25T07:00:00Z', body: 'Para todos', participantIds: [] },
+        { sendAt: '2026-08-25T08:00:00Z', body: 'Surpresa só para a Dé', participantIds: ['2'] },
+      ],
+    };
+    const adult = { id: '9', full_name: 'Pedro', nickname: 'Pedro', is_minor: false, height_cm: 180, whatsapp_phone: null, can_manage_itinerary: true, can_manage_budget: true };
+    const at = new Date('2026-08-25T15:00:00Z');
+
+    const forAdult = buildSystemPrompt(withBroadcasts, '2026-08-25', 'America/New_York', at, adult);
+    expect(forAdult).toContain('Para todos');
+    expect(forAdult).not.toContain('Surpresa só para a Dé');
+
+    const forMinor = buildSystemPrompt(withBroadcasts, '2026-08-25', 'America/New_York', at, { ...adult, id: '3', is_minor: true });
+    expect(forMinor).not.toContain('Para todos');
   });
 });
 
@@ -1092,6 +1140,92 @@ describe('whatsapp-webhook — OTP START, verificação, shared platform routing
     expect(sendTextMessage).not.toHaveBeenCalled();
   });
 
+  it('reconhece o participante quando a Meta manda o wa_id sem o nono dígito brasileiro', async () => {
+    vi.mocked(chatWithTools).mockResolvedValue({
+      text: 'Bom dia, Pedro!',
+      usage: { tokensIn: 10, tokensOut: 5, toolRounds: 0, toolsCalled: [] },
+    });
+    const supabase = createWebhookTestSupabase({});
+
+    // Cadastro: 5511999990001 (com o 9). A Meta entrega o mesmo número como 551199990001.
+    const results = await processMessages(supabase, [
+      { kind: 'text', waMessageId: 'wamid.no9', from: '551199990001', text: 'Bom dia', phoneNumberId: 'pn1' },
+    ]);
+
+    expect(results['wamid.no9']).toBe('replied');
+    expect(chatWithTools).toHaveBeenCalledTimes(1);
+  });
+
+  it('toque no botão do template entrega o texto retido e não chama a IA', async () => {
+    const supabase = createWebhookTestSupabase({
+      seed: {
+        whatsapp_messages: [
+          {
+            id: 'held-1',
+            tenant_id: 't1',
+            direction: 'outbound',
+            sender_phone: '5511999990001',
+            body: 'Bom dia! Roteiro de hoje: ...',
+            kind: 'broadcast',
+            created_at: new Date(Date.now() - 60 * 60_000).toISOString(),
+            payload: { held: 'pending', held_until: new Date(Date.now() + 60 * 60_000).toISOString() },
+          },
+        ],
+      },
+    });
+
+    const results = await processMessages(supabase, [
+      { kind: 'text', waMessageId: 'wamid.btn', from: '551199990001', text: 'Ver meu dia', phoneNumberId: 'pn1', fromButton: true },
+    ]);
+
+    expect(results['wamid.btn']).toBe('replied:held-released:1');
+    expect(chatWithTools).not.toHaveBeenCalled();
+    expect(sendTextMessage).toHaveBeenCalledWith(expect.objectContaining({ to: '551199990001', text: 'Bom dia! Roteiro de hoje: ...' }));
+    const held = supabase.tables.whatsapp_messages.find((r: FakeRow) => r.id === 'held-1');
+    expect(held?.payload).toMatchObject({ held: 'released' });
+  });
+
+  it('localização compartilhada também reabre a janela e entrega o que estava retido', async () => {
+    const supabase = createWebhookTestSupabase({
+      seed: {
+        whatsapp_messages: [
+          {
+            id: 'held-loc',
+            tenant_id: 't1',
+            direction: 'outbound',
+            sender_phone: '5511999990001',
+            body: 'Resumo do dia',
+            kind: 'digest',
+            created_at: new Date(Date.now() - 30 * 60_000).toISOString(),
+            payload: { held: 'pending', held_until: new Date(Date.now() + 60 * 60_000).toISOString() },
+          },
+        ],
+      },
+    });
+
+    await processMessages(supabase, [
+      { kind: 'location', waMessageId: 'wamid.loc', from: '5511999990001', lat: 40.4, lng: -3.7, phoneNumberId: 'pn1' },
+    ]);
+
+    expect(sendTextMessage).toHaveBeenCalledWith(expect.objectContaining({ text: 'Resumo do dia' }));
+  });
+
+  it('botão sem nada retido vira pergunta normal para a IA ("Ver meu dia")', async () => {
+    vi.mocked(chatWithTools).mockResolvedValue({
+      text: 'Hoje: Toledo!',
+      usage: { tokensIn: 10, tokensOut: 5, toolRounds: 0, toolsCalled: [] },
+    });
+    const supabase = createWebhookTestSupabase({});
+
+    const results = await processMessages(supabase, [
+      { kind: 'text', waMessageId: 'wamid.btn2', from: '5511999990001', text: 'Ver meu dia', phoneNumberId: 'pn1', fromButton: true },
+    ]);
+
+    expect(results['wamid.btn2']).toBe('replied');
+    expect(chatWithTools).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(vi.mocked(chatWithTools).mock.calls[0][0])).toContain('Qual é a minha programação de hoje?');
+  });
+
   it('roteia plataforma compartilhada entre 2 tenants e troca viagem ativa com /viagem 2', async () => {
     vi.mocked(chatWithTools).mockResolvedValue({
       text: 'Roteiro de Tóquio confirmado!',
@@ -1661,6 +1795,7 @@ describe('rastreamento de falhas de entrega (statuses[])', () => {
     const payload = {
       entry: [
         {
+          id: 'waba-123',
           changes: [
             {
               value: {
@@ -1686,18 +1821,32 @@ describe('rastreamento de falhas de entrega (statuses[])', () => {
         status: 'failed',
         recipientId: '5591999990001',
         errors: [{ code: 131047, title: 'Re-engagement message' }],
+        wabaId: 'waba-123',
       },
     ]);
   });
 
-  it('processDeliveryStatuses marca payload como failed em whatsapp_messages e libera trip_broadcast_deliveries', async () => {
+  it('extractIncomingMessages lê o toque no botão de resposta rápida do template', () => {
+    const payload = {
+      entry: [{ changes: [{ value: {
+        metadata: { phone_number_id: 'pn1' },
+        messages: [{ id: 'wamid.b', from: '551199990001', type: 'button', button: { text: 'Ver meu dia', payload: 'Ver meu dia' } }],
+      } }] }],
+    };
+
+    expect(extractIncomingMessages(payload)).toEqual([
+      { kind: 'text', waMessageId: 'wamid.b', from: '551199990001', text: 'Ver meu dia', phoneNumberId: 'pn1', fromButton: true },
+    ]);
+  });
+
+  it('131047 (janela de 24h fechada) retém o texto e NÃO libera a reserva — liberar reenviava a cada 15 min', async () => {
     const supabase = createWebhookTestSupabase({
       seed: {
         whatsapp_messages: [
           {
             id: 'msg-1',
             wa_message_id: 'wamid.failed.1',
-            payload: { kind: 'daily_digest' },
+            payload: { kind: 'daily_digest', held_until: '2099-01-01T00:00:00.000Z' },
           },
         ],
         trip_broadcast_deliveries: [
@@ -1712,8 +1861,8 @@ describe('rastreamento de falhas de entrega (statuses[])', () => {
         waMessageId: 'wamid.failed.1',
         status: 'failed',
         recipientId: '5591999990001',
-        timestamp: '1700000000',
         errors: [{ code: 131047, title: 'Re-engagement message' }],
+        wabaId: 'waba-123',
       },
     ]);
 
@@ -1722,7 +1871,40 @@ describe('rastreamento de falhas de entrega (statuses[])', () => {
       kind: 'daily_digest',
       delivery_status: 'failed',
       meta_errors: [{ code: 131047, title: 'Re-engagement message' }],
+      held: 'pending',
+      waba_id: 'waba-123',
     });
+    expect(supabase.tables.trip_broadcast_deliveries).toHaveLength(2);
+  });
+
+  it('131047 que chega antes da linha existir (corrida com o insert) libera a reserva em vez de perder a mensagem', async () => {
+    const supabase = createWebhookTestSupabase({
+      seed: { trip_broadcast_deliveries: [{ id: 'del-1', wa_message_id: 'wamid.rapido', participant_id: 'p1' }] },
+    });
+
+    await processDeliveryStatuses(supabase, [
+      { waMessageId: 'wamid.rapido', status: 'failed', recipientId: null, errors: [{ code: 131047 }], wabaId: null },
+    ]);
+
+    expect(supabase.tables.trip_broadcast_deliveries).toEqual([]);
+  });
+
+  it('outra falha (não 131047) segue liberando a reserva do broadcast para nova tentativa', async () => {
+    const supabase = createWebhookTestSupabase({
+      seed: {
+        whatsapp_messages: [{ id: 'msg-1', wa_message_id: 'wamid.failed.2', payload: {} }],
+        trip_broadcast_deliveries: [
+          { id: 'del-1', wa_message_id: 'wamid.failed.2', participant_id: 'p1' },
+          { id: 'del-2', wa_message_id: 'wamid.ok.2', participant_id: 'p2' },
+        ],
+      },
+    });
+
+    await processDeliveryStatuses(supabase, [
+      { waMessageId: 'wamid.failed.2', status: 'failed', recipientId: null, errors: [{ code: 131000 }], wabaId: null },
+    ]);
+
+    expect(supabase.tables.whatsapp_messages[0].payload.held).toBeUndefined();
     expect(supabase.tables.trip_broadcast_deliveries).toEqual([
       { id: 'del-2', wa_message_id: 'wamid.ok.2', participant_id: 'p2' },
     ]);

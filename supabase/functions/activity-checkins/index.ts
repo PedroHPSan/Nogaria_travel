@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from 'jsr:@supabase/supabase-js@2';
-import { sendProactiveMessage } from '../_shared/whatsappClient.ts';
+import { sendProactive } from '../_shared/proactiveDelivery.ts';
 import {
   localDateIso,
   resolveActiveTrip,
@@ -15,6 +15,10 @@ import {
   type CheckinEligibility,
 } from '../_shared/checkinScheduler.ts';
 import { formatItineraryCheckin } from '../_shared/formatter.ts';
+
+// Por quanto tempo um texto retido (janela de 24h fechada) ainda vale ser
+// entregue quando a pessoa tocar no botão do template ou escrever.
+const CHECKIN_HOLD_MINUTES = 6 * 60;
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -37,12 +41,6 @@ function extractTenantPlan(tenants: TenantPlanRelation): string | null {
   return Array.isArray(tenants) ? (tenants[0]?.plan ?? null) : (tenants.plan ?? null);
 }
 
-function proactiveTemplateConfig(): { templateName: string | null; templateLanguage: string } {
-  return {
-    templateName: Deno.env.get('META_WA_FALLBACK_TEMPLATE_NAME') ?? null,
-    templateLanguage: Deno.env.get('META_WA_FALLBACK_TEMPLATE_LANG') ?? 'pt_BR',
-  };
-}
 
 /**
  * Reconciliação do roteiro com a realidade: itens que já passaram do horário
@@ -214,20 +212,22 @@ async function processTenant(
     return { ...item, title: `${item.title}${suffix}` };
   });
   const text = formatItineraryCheckin(formattedItems);
-  const tpl = proactiveTemplateConfig();
   let sentCount = 0;
   const failures: string[] = [];
 
   for (const recipient of recipients) {
     const phone = recipient.whatsapp_phone!.replace(/\D/g, '');
     try {
-      const sent = await sendProactiveMessage({
+      const sent = await sendProactive({
+        supabase,
+        tenantId: config.tenant_id,
         phoneNumberId: config.phone_number_id,
         accessToken: metaToken,
         to: phone,
         text,
         recipientName: recipient.nickname ?? recipient.full_name,
-        ...tpl,
+        template: { kind: 'reminder', summary: 'confirme se as atividades de hoje rolaram' },
+        holdMinutes: CHECKIN_HOLD_MINUTES,
       });
       await supabase.from('whatsapp_messages').insert({
         tenant_id: config.tenant_id,
@@ -236,6 +236,7 @@ async function processTenant(
         sender_phone: phone,
         body: text,
         kind: 'checkin',
+        payload: sent.payload,
       });
       sentCount++;
     } catch (err) {

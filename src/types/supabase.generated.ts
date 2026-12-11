@@ -1832,6 +1832,54 @@ export type Database = {
           },
         ]
       }
+      trip_advisories: {
+        Row: {
+          city: string
+          fetched_at: string
+          for_date: string
+          id: string
+          items: Json
+          sources: Json
+          tenant_id: string
+          trip_id: string
+        }
+        Insert: {
+          city: string
+          fetched_at?: string
+          for_date: string
+          id?: string
+          items?: Json
+          sources?: Json
+          tenant_id: string
+          trip_id: string
+        }
+        Update: {
+          city?: string
+          fetched_at?: string
+          for_date?: string
+          id?: string
+          items?: Json
+          sources?: Json
+          tenant_id?: string
+          trip_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "trip_advisories_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "trip_advisories_trip_id_fkey"
+            columns: ["trip_id"]
+            isOneToOne: false
+            referencedRelation: "trips"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       trip_broadcast_deliveries: {
         Row: {
           broadcast_id: string
