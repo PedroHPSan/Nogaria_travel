@@ -35,7 +35,7 @@ export async function downloadMedia(input: { mediaId: string; accessToken: strin
   return { mimeType: info.mime_type ?? file.headers.get('content-type') ?? 'application/octet-stream', base64: btoa(binary), bytes: buffer.byteLength };
 }
 
-class MetaApiError extends Error {
+export class MetaApiError extends Error {
   readonly code?: number;
   constructor(status: number, errorText: string, code?: number) {
     super(`Meta Cloud API retornou HTTP ${status}: ${errorText.slice(0, 300)}`);
@@ -91,7 +91,7 @@ export function sendTextMessage(input: {
   });
 }
 
-/** Envia mensagem via template aprovado na Meta Cloud API (para contatos fora da janela de 24h). */
+/** Envia mensagem via template aprovado na Meta Cloud API (para contatos fora da janela de 24h — ver proactiveDelivery.ts). */
 export function sendTemplateMessage(input: {
   phoneNumberId: string;
   accessToken: string;
@@ -116,49 +116,6 @@ export function sendTemplateMessage(input: {
     type: 'template',
     template,
   });
-}
-
-function isOutside24hWindowError(err: unknown): boolean {
-  if (err instanceof MetaApiError && err.code === 131047) return true;
-  return err instanceof Error && /\b131047\b/.test(err.message);
-}
-
-/**
- * Envia mensagem proativa (texto livre primeiro; se a Meta recusar por
- * janela de 24h expirada — código 131047 — e houver template configurado, faz
- * 1 tentativa com sendTemplateMessage).
- */
-export async function sendProactiveMessage(input: {
-  phoneNumberId: string;
-  accessToken: string;
-  to: string;
-  text: string;
-  recipientName?: string;
-  templateName?: string | null;
-  templateLanguage?: string | null;
-}): Promise<MetaSendResult & { usedTemplate: boolean }> {
-  try {
-    const result = await sendTextMessage({
-      phoneNumberId: input.phoneNumberId,
-      accessToken: input.accessToken,
-      to: input.to,
-      text: input.text,
-    });
-    return { ...result, usedTemplate: false };
-  } catch (err) {
-    const templateName = input.templateName?.trim();
-    if (!isOutside24hWindowError(err) || !templateName) throw err;
-
-    const result = await sendTemplateMessage({
-      phoneNumberId: input.phoneNumberId,
-      accessToken: input.accessToken,
-      to: input.to,
-      templateName,
-      languageCode: input.templateLanguage?.trim() || 'pt_BR',
-      bodyParams: [input.recipientName?.trim() || 'Viajante', input.text.slice(0, 900)],
-    });
-    return { ...result, usedTemplate: true };
-  }
 }
 
 /**

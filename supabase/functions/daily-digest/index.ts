@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from 'jsr:@supabase/supabase-js@2';
-import { sendProactiveMessage } from '../_shared/whatsappClient.ts';
+import { sendProactive } from '../_shared/proactiveDelivery.ts';
 import {
   fetchTripContext,
   filterFlightsForParticipant,
@@ -10,6 +10,7 @@ import {
   addDaysIso,
   resolveDigestTriggers,
   resolveExchangeRate,
+  resolveActiveTrip,
   type DigestMode,
   type ParticipantRow,
   type TripContext,
@@ -26,17 +27,26 @@ import { fetchDailyWeather, weatherPointForDay } from '../_shared/weather.ts';
 import { fetchParkDayStatus, type MinimalSupabaseClient } from '../_shared/parkStatus.ts';
 import { formatConditionsAlertMessage, selectConditionAlerts } from '../_shared/conditionsAlert.ts';
 import { computeRoute } from '../_shared/maps.ts';
+import { DEFAULT_GEMINI_MODEL, groundedSearch } from '../_shared/gemini.ts';
+import { estimateCostUsd } from '../_shared/aiProvider.ts';
+import { isWithinQuietHours, localMinutesOfDay } from '../_shared/reminderScheduler.ts';
+import {
+  dangerAlertKey,
+  formatAdvisoryBlock,
+  loadAdvisorySnapshots,
+  refreshTripAdvisories,
+} from '../_shared/travelAdvisories.ts';
 
 const CONDITIONS_ALERT_COOLDOWN_HOURS = 12;
 
 const DIGEST_LEAD_DAYS = 2;
 
-function proactiveTemplateConfig(): { templateName: string | null; templateLanguage: string } {
-  return {
-    templateName: Deno.env.get('META_WA_FALLBACK_TEMPLATE_NAME') ?? null,
-    templateLanguage: Deno.env.get('META_WA_FALLBACK_TEMPLATE_LANG') ?? 'pt_BR',
-  };
-}
+// Por quanto tempo um texto retido (janela de 24h fechada) ainda vale ser
+// entregue quando a pessoa tocar no botão do template ou escrever.
+const DIGEST_HOLD_MINUTES = 16 * 60;
+const BUDGET_CHECKIN_HOLD_MINUTES = 12 * 60;
+const CONDITIONS_ALERT_HOLD_MINUTES = 6 * 60;
+
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -129,6 +139,7 @@ if (typeof Deno !== 'undefined' && typeof Deno.serve === 'function') {
       const conditionsResult = await checkConditionsAlert(supabase, config, todayIso, now, metaToken);
       if (conditionsResult) summary[`${config.tenant_id}:conditions`] = conditionsResult;
 
+
       const triggers = forceSend
         ? [{ mode: forceMode, dateIso: forceMode === 'tomorrow' ? addDaysIso(todayIso, 1) : todayIso }]
         : resolveDigestTriggers({
@@ -140,14 +151,19 @@ if (typeof Deno !== 'undefined' && typeof Deno.serve === 'function') {
 
       if (triggers.length === 0) {
         summary[config.tenant_id] = `skipped:hora-local ${localHour} não bate com digest_time nem evening_digest_time`;
-        continue;
+      } else {
+        const results: string[] = [];
+        for (const trigger of triggers) {
+          results.push(await sendDigestForTrigger(supabase, config, trigger, metaToken));
+        }
+        summary[config.tenant_id] = results.join(' | ');
       }
 
-      const results: string[] = [];
-      for (const trigger of triggers) {
-        results.push(await sendDigestForTrigger(supabase, config, trigger, metaToken));
-      }
-      summary[config.tenant_id] = results.join(' | ');
+      // Toda execução, DEPOIS do digest (busca lenta não pode atrasá-lo): o
+      // radar renova cada cidade no máximo a cada 6h, então o digest usa o
+      // retrato da rodada anterior — no máximo uma hora mais velho que este.
+      const radarResult = await runAdvisoryRadar(supabase, config, todayIso, now, metaToken);
+      if (radarResult) summary[`${config.tenant_id}:radar`] = radarResult;
     }
 
     return json({ summary });
@@ -317,17 +333,17 @@ async function deliverDigestToRecipients(
     weather: DigestWeather | null;
     parkStatus: DigestParkStatus | null;
     firstActivityTransit: DigestFirstLegTransit | null;
+    advisoryBlock: string | null;
   },
   metaToken: string,
 ): Promise<{ sentCount: number; failures: string[] }> {
   let sentCount = 0;
   const failures: string[] = [];
-  const tpl = proactiveTemplateConfig();
 
   for (const recipient of recipients) {
     const phone = recipient.whatsapp_phone!.replace(/\D/g, '');
     const recipientName = recipient.nickname ?? recipient.full_name;
-    const text = buildRecipientDigestText({
+    const digestText = buildRecipientDigestText({
       ctx,
       recipient,
       dateIso: shared.dateIso,
@@ -337,14 +353,18 @@ async function deliverDigestToRecipients(
       parkStatus: shared.parkStatus,
       firstActivityTransit: shared.firstActivityTransit,
     });
+    const text = shared.advisoryBlock ? `${digestText}\n\n${shared.advisoryBlock}` : digestText;
     try {
-      const sent = await sendProactiveMessage({
+      const sent = await sendProactive({
+        supabase,
+        tenantId: config.tenant_id,
         phoneNumberId: config.phone_number_id,
         accessToken: metaToken,
         to: phone,
         text,
         recipientName,
-        ...tpl,
+        template: shared.mode === 'today' ? { kind: 'daily' } : { kind: 'reminder', summary: 'a prévia de amanhã já está pronta' },
+        holdMinutes: DIGEST_HOLD_MINUTES,
       });
       await supabase.from('whatsapp_messages').insert({
         tenant_id: config.tenant_id,
@@ -353,6 +373,7 @@ async function deliverDigestToRecipients(
         sender_phone: phone,
         body: text,
         kind: 'digest',
+        payload: sent.payload,
       });
       sentCount++;
     } catch (err) {
@@ -402,12 +423,13 @@ async function sendDigestForTrigger(
       }),
     ]);
 
+    const advisoryBlock = await loadAdvisoryBlockSafely(supabase, ctx.trip.id, dateIso);
     const { sentCount, failures } = await deliverDigestToRecipients(
       supabase,
       config,
       ctx,
       recipients,
-      { dateIso, mode, weather, parkStatus, firstActivityTransit },
+      { dateIso, mode, weather, parkStatus, firstActivityTransit, advisoryBlock },
       metaToken,
     );
     let result = `${mode}:sent:${sentCount}${failures.length ? ` failed:${failures.join(',')}` : ''}`;
@@ -488,19 +510,21 @@ async function sendBudgetCheckin(
   const currencyBase: 'USD' | 'EUR' | 'BRL' = rawBase === 'EUR' || rawBase === 'BRL' ? rawBase : 'USD';
   const estimatedInBase = await estimateBudgetInBase(supabase, ctx.todayItems, dateIso, currencyBase);
   const text = formatBudgetCheckinMessage(dateIso, estimatedInBase, currencyBase);
-  const tpl = proactiveTemplateConfig();
 
   let sentCount = 0;
   for (const organizer of organizers) {
     const phone = organizer.whatsapp_phone!.replace(/\D/g, '');
     try {
-      const sent = await sendProactiveMessage({
+      const sent = await sendProactive({
+        supabase,
+        tenantId: config.tenant_id,
         phoneNumberId: config.phone_number_id,
         accessToken: metaToken,
         to: phone,
         text,
         recipientName: organizer.nickname ?? organizer.full_name,
-        ...tpl,
+        template: { kind: 'reminder', summary: 'hora de registrar os gastos de hoje' },
+        holdMinutes: BUDGET_CHECKIN_HOLD_MINUTES,
       });
       await supabase.from('whatsapp_messages').insert({
         tenant_id: config.tenant_id,
@@ -509,6 +533,7 @@ async function sendBudgetCheckin(
         sender_phone: phone,
         body: text,
         kind: 'budget_checkin',
+        payload: sent.payload,
       });
       sentCount++;
     } catch (err) {
@@ -593,18 +618,20 @@ async function checkConditionsAlert(
     if (alerts.length === 0) return null;
 
     const text = formatConditionsAlertMessage(alerts);
-    const tpl = proactiveTemplateConfig();
     let sentCount = 0;
     for (const organizer of organizers) {
       const phone = organizer.whatsapp_phone!.replace(/\D/g, '');
       try {
-        const sent = await sendProactiveMessage({
+        const sent = await sendProactive({
+          supabase,
+          tenantId: config.tenant_id,
           phoneNumberId: config.phone_number_id,
           accessToken: metaToken,
           to: phone,
           text,
           recipientName: organizer.nickname ?? organizer.full_name,
-          ...tpl,
+          template: { kind: 'reminder' },
+          holdMinutes: CONDITIONS_ALERT_HOLD_MINUTES,
         });
         await supabase.from('whatsapp_messages').insert({
           tenant_id: config.tenant_id,
@@ -613,7 +640,7 @@ async function checkConditionsAlert(
           sender_phone: phone,
           body: text,
           kind: 'alert',
-          payload: { alert: 'conditions', date: todayIso },
+          payload: { ...sent.payload, alert: 'conditions', date: todayIso },
         });
         sentCount++;
       } catch (err) {
@@ -625,4 +652,167 @@ async function checkConditionsAlert(
     console.error(`[daily-digest] Falha ao checar condições do tenant ${config.tenant_id}:`, err);
     return 'conditions:error';
   }
+}
+
+const DANGER_ALERT_HOLD_MINUTES = 6 * 60;
+
+/** Bloco "Fique de olho" do radar para a data do digest; falha de leitura não segura o digest. */
+async function loadAdvisoryBlockSafely(supabase: SupabaseClient, tripId: string, dateIso: string): Promise<string | null> {
+  try {
+    return formatAdvisoryBlock(await loadAdvisorySnapshots(supabase, tripId, [dateIso]));
+  } catch (err) {
+    console.error(`[daily-digest] Falha ao ler o radar de ${dateIso}:`, err);
+    return null;
+  }
+}
+
+/**
+ * Radar de notícias da viagem: renova greves/fechamentos/alertas de hoje e
+ * amanhã (no máximo a cada 6h por cidade) e manda alerta imediato só do que
+ * é `danger` e ainda não foi avisado. Viagem fora de curso não gasta busca.
+ */
+async function runAdvisoryRadar(
+  supabase: SupabaseClient,
+  config: { tenant_id: string; phone_number_id: string; timezone: string; quiet_hours_start: string | null; quiet_hours_end: string | null },
+  todayIso: string,
+  now: Date,
+  metaToken: string,
+): Promise<string | null> {
+  // Desligado por padrão: liga com `supabase secrets set TRAVEL_RADAR_ENABLED=true`
+  // depois de confirmar que a chave do Gemini tem cota (a busca usa grounding do Gemini).
+  if (Deno.env.get('TRAVEL_RADAR_ENABLED') !== 'true') return null;
+  const apiKey = Deno.env.get('GEMINI_API_KEY');
+  if (!apiKey) return null;
+  try {
+    const trip = await resolveActiveTrip(supabase, config.tenant_id, todayIso);
+    if (!trip || todayIso < addDaysIso(trip.start_date, -1) || todayIso > trip.end_date) return null;
+
+    const tomorrowIso = addDaysIso(todayIso, 1);
+    const startedAt = Date.now();
+    const refresh = await refreshTripAdvisories({
+      supabase,
+      tenantId: config.tenant_id,
+      tripId: trip.id,
+      todayIso,
+      tomorrowIso,
+      now,
+      search: query => groundedSearch({ apiKey, model: DEFAULT_GEMINI_MODEL, query }),
+    });
+    if (refresh.searched > 0) {
+      await logRadarUsage(supabase, config.tenant_id, refresh.usage, Date.now() - startedAt, refresh.searched);
+    }
+
+    const alerted = await sendDangerAdvisoryAlerts(supabase, config, trip.id, [todayIso, tomorrowIso], now, metaToken);
+    return `radar:searched:${refresh.searched} failed:${refresh.failed} danger-alerts:${alerted}`;
+  } catch (err) {
+    console.error(`[daily-digest] Falha no radar do tenant ${config.tenant_id}:`, err);
+    return 'radar:error';
+  }
+}
+
+async function logRadarUsage(
+  supabase: SupabaseClient,
+  tenantId: string,
+  usage: { tokensIn: number; tokensOut: number },
+  latencyMs: number,
+  searches: number,
+): Promise<void> {
+  const { error } = await supabase.from('ai_usage_logs').insert({
+    tenant_id: tenantId,
+    user_name: 'radar',
+    function_name: 'travel_advisories',
+    provider: 'gemini',
+    model: DEFAULT_GEMINI_MODEL,
+    tokens_input: usage.tokensIn,
+    tokens_output: usage.tokensOut,
+    estimated_cost_usd: Number(estimateCostUsd(DEFAULT_GEMINI_MODEL, usage).toFixed(6)),
+    timestamp: new Date().toISOString(),
+    latency_ms: latencyMs,
+    tool_rounds: searches,
+  });
+  if (error) console.error(`[daily-digest] Falha ao registrar custo do radar (tenant ${tenantId}): ${error.message}`);
+}
+
+async function dangerAlertAlreadySent(supabase: SupabaseClient, tenantId: string, key: string): Promise<boolean> {
+  const { data, error } = await supabase
+    .from('whatsapp_messages')
+    .select('id')
+    .eq('tenant_id', tenantId)
+    .eq('kind', 'alert')
+    .contains('payload', { alert: 'advisory', advisory_key: key })
+    .limit(1);
+  if (error) throw new Error(`Erro ao consultar alertas do radar: ${error.message}`);
+  return (data?.length ?? 0) > 0;
+}
+
+/** Um alerta por (data, cidade, categoria) de perigo, para os organizadores com WhatsApp verificado; respeita o horário de silêncio. */
+async function sendDangerAdvisoryAlerts(
+  supabase: SupabaseClient,
+  config: { tenant_id: string; phone_number_id: string; timezone: string; quiet_hours_start: string | null; quiet_hours_end: string | null },
+  tripId: string,
+  dates: string[],
+  now: Date,
+  metaToken: string,
+): Promise<number> {
+  if (isWithinQuietHours(localMinutesOfDay(now, config.timezone), config.quiet_hours_start ?? '22:00', config.quiet_hours_end ?? '07:00')) {
+    return 0;
+  }
+  const snapshots = await loadAdvisorySnapshots(supabase, tripId, dates);
+  const dangers = snapshots.flatMap(snapshot =>
+    snapshot.items.filter(item => item.severity === 'danger').map(item => ({ snapshot, item, key: dangerAlertKey(snapshot, item) })),
+  );
+  if (dangers.length === 0) return 0;
+
+  const { data: participants, error } = await supabase
+    .from('participants')
+    .select('id, full_name, nickname, is_minor, whatsapp_phone, can_manage_itinerary')
+    .eq('trip_id', tripId);
+  if (error) throw new Error(`Erro ao carregar participantes do radar: ${error.message}`);
+  const verifiedIds = await fetchVerifiedParticipantIds(supabase, tripId);
+  // Só quem organiza o roteiro recebe o alerta na hora (é quem decide replanejar);
+  // o resto da família vê o mesmo aviso no digest e na mensagem do dia. Menor nunca.
+  const recipients = (participants ?? []).filter(
+    p => !p.is_minor && p.can_manage_itinerary === true && p.whatsapp_phone && verifiedIds.has(p.id),
+  );
+
+  let alerted = 0;
+  for (const { snapshot, item, key } of dangers) {
+    if (await dangerAlertAlreadySent(supabase, config.tenant_id, key)) continue;
+    const when = snapshot.for_date === dates[0] ? 'hoje' : 'amanhã';
+    const text = [
+      `🚨 *Alerta para ${when} em ${snapshot.city}: ${item.title}*`,
+      item.summary,
+      `_Fonte: ${item.source}._ Quer que eu ajuste o roteiro? É só pedir.`,
+    ].join('\n');
+    for (const recipient of recipients) {
+      const phone = String(recipient.whatsapp_phone).replace(/\D/g, '');
+      try {
+        const sent = await sendProactive({
+          supabase,
+          tenantId: config.tenant_id,
+          phoneNumberId: config.phone_number_id,
+          accessToken: metaToken,
+          to: phone,
+          text,
+          recipientName: recipient.nickname ?? recipient.full_name,
+          template: { kind: 'reminder', summary: `alerta para ${when} em ${snapshot.city}: ${item.title}` },
+          holdMinutes: DANGER_ALERT_HOLD_MINUTES,
+          urgent: true,
+        });
+        await supabase.from('whatsapp_messages').insert({
+          tenant_id: config.tenant_id,
+          wa_message_id: sent.waMessageId,
+          direction: 'outbound',
+          sender_phone: phone,
+          body: text,
+          kind: 'alert',
+          payload: { ...sent.payload, alert: 'advisory', advisory_key: key },
+        });
+      } catch (err) {
+        console.error(`[daily-digest] Falha ao enviar alerta do radar para ${phone}:`, err);
+      }
+    }
+    alerted++;
+  }
+  return alerted;
 }

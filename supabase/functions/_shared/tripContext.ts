@@ -3,6 +3,7 @@
 
 import type { SupabaseClient } from 'jsr:@supabase/supabase-js@2';
 import { airportTimeZone } from './voucherExtract.ts';
+import { advisoryPromptLines, loadAdvisorySnapshots, type AdvisorySnapshot } from './travelAdvisories.ts';
 
 export interface ParticipantRow {
   id: string;
@@ -34,6 +35,12 @@ export interface TripContext {
   tasksDueSoon: Record<string, unknown>[];
   nextFlight: Record<string, unknown> | null;
   upcomingFlights?: Record<string, unknown>[];
+  /** Cidades do roteiro de amanhã (as de hoje saem de todayItems). */
+  tomorrowCities?: string[];
+  /** Mensagens programadas de hoje e amanhã: o bot precisa saber o que a família recebeu para responder sobre elas. */
+  dayBroadcasts?: { sendAt: string; body: string }[];
+  /** Radar de notícias de hoje e amanhã (greves, fechamentos, alertas). */
+  advisories?: AdvisorySnapshot[];
 }
 
 /**
@@ -120,7 +127,8 @@ export async function fetchTripContext(
   const nowIso = new Date().toISOString();
   const horizonIso = new Date(Date.now() + 36 * 3600 * 1000).toISOString();
 
-  const [participantsRes, itemsRes, tasksRes, flightsRes] = await Promise.all([
+  const tomorrowIso = addDaysIso(dateIso, 1);
+  const [participantsRes, itemsRes, tasksRes, flightsRes, tomorrowRes, broadcastsRes, advisories] = await Promise.all([
     supabase
       .from('participants')
       // Minimização (LGPD): o bot só precisa de is_minor + altura; a data de
@@ -149,6 +157,22 @@ export async function fetchTripContext(
       .lte('departure_time', horizonIso)
       .order('departure_time', { ascending: true })
       .limit(10),
+    supabase.from('itinerary_items').select('city').eq('trip_id', trip.id).eq('date', tomorrowIso),
+    // Janela larga em UTC (o fuso do tenant não está aqui): de ontem 12h a depois de amanhã.
+    supabase
+      .from('trip_broadcasts')
+      .select('send_at, body')
+      .eq('trip_id', trip.id)
+      .eq('enabled', true)
+      .gte('send_at', `${addDaysIso(dateIso, -1)}T12:00:00Z`)
+      .lte('send_at', `${addDaysIso(dateIso, 2)}T00:00:00Z`)
+      .order('send_at', { ascending: true })
+      .limit(4),
+    loadAdvisorySnapshots(supabase, trip.id, [dateIso, tomorrowIso]).catch(err => {
+      // Radar é complemento: sem ele o bot ainda responde (e pode usar web_search).
+      console.error('[tripContext] Falha ao ler o radar de notícias:', err);
+      return [] as AdvisorySnapshot[];
+    }),
   ]);
 
   const upcomingFlights = flightsRes.data ?? [];
@@ -163,7 +187,31 @@ export async function fetchTripContext(
     tasksDueSoon: tasksRes.data ?? [],
     nextFlight: upcomingFlights[0] ?? null,
     upcomingFlights,
+    tomorrowCities: distinctCities((tomorrowRes.data ?? []) as Record<string, unknown>[]),
+    dayBroadcasts: (broadcastsRes.data ?? []).map(b => ({ sendAt: String(b.send_at), body: String(b.body) })),
+    advisories,
   };
+}
+
+function distinctCities(items: Record<string, unknown>[]): string[] {
+  const cities: string[] = [];
+  for (const item of items) {
+    const city = typeof item.city === 'string' ? item.city.trim() : '';
+    if (city && !cities.some(c => c.toLowerCase() === city.toLowerCase())) cities.push(city);
+  }
+  return cities;
+}
+
+/** Texto programado numa linha só e curto: o prompt precisa do assunto, não da formatação. */
+const MAX_BROADCAST_PROMPT_CHARS = 600;
+function broadcastPromptLines(broadcasts: { sendAt: string; body: string }[], senderName: string | null): string[] {
+  if (broadcasts.length === 0) return [];
+  const lines = ['Mensagens programadas desta janela (a família recebeu ou vai receber; use para responder perguntas sobre elas, sem repetir o texto):'];
+  for (const b of broadcasts) {
+    const text = b.body.replace(/\{nome\}/g, senderName ?? 'família').replace(/[*_]/g, '').replace(/\s+/g, ' ').trim();
+    lines.push(`- ${b.sendAt.slice(0, 16).replace('T', ' ')} UTC: ${text.length > MAX_BROADCAST_PROMPT_CHARS ? `${text.slice(0, MAX_BROADCAST_PROMPT_CHARS - 1)}…` : text}`);
+  }
+  return lines;
 }
 
 /** Resolve nomes (apelido ou nome completo) a partir de um array de IDs de participantes. */
@@ -321,6 +369,10 @@ const STATIC_PROMPT = [
   '- Se a pergunta não for sobre a viagem, responda brevemente e redirecione de forma leve para o assunto da viagem.',
   '- Para "quem deve pra quem", "quanto eu devo", "acerto de contas": use get_balances e responda com as transferências sugeridas em R$ e na moeda base da viagem apenas se pedirem. Para lista de compras e saldo de gift cards, use get_purchase_status. Para orçamento, total pago/pendente e gastos por categoria, use get_budget_summary.',
   '- Para clima, eventos, horário de funcionamento ou qualquer coisa que não esteja nos dados da viagem, use web_search e resuma em 1-2 frases com a fonte se for relevante — nunca invente esse tipo de informação.',
+  'Guia local:',
+  '- Você também é um guia de turismo experiente nas cidades do roteiro ("Cidades do roteiro" no contexto). Quando a pergunta envolver o que fazer, onde comer, como circular, o que vestir ou o que levar, acrescente UMA dica prática de quem conhece a cidade (horário local das refeições, costume, ingresso que esgota, golpe comum, melhor horário para evitar fila), pensada para uma família com criança quando houver [menor] no grupo. Mais dicas só se pedirem.',
+  '- Antes de recomendar ir a um lugar específico (museu, monumento, restaurante, mercado, evento), confirme com web_search se está aberto naquela data e se há greve, fechamento, obra ou alerta. Domingos e feriados fecham muita coisa em vários países — diga isso quando valer.',
+  '- O "Radar de notícias" do contexto traz greves, fechamentos e alertas encontrados automaticamente. Se algum item afetar o que a pessoa perguntou ou o roteiro do dia, mencione PRIMEIRO, com a fonte, dizendo o que muda e o que fazer — sem dramatizar. Se um item for [danger], trate como prioridade e ofereça replanejar.',
 ].join('\n');
 
 function preloadedItineraryLines(items: Record<string, unknown>[], participants: ParticipantRow[]): string[] {
@@ -434,9 +486,15 @@ export function buildSystemPrompt(
   }
 
   if (trip) {
+    const todayCities = distinctCities(ctx.todayItems);
+    if (todayCities.length > 0 || (ctx.tomorrowCities ?? []).length > 0) {
+      dynamic.push(`Cidades do roteiro: hoje ${todayCities.join(', ') || 'sem cidade cadastrada'}; amanhã ${(ctx.tomorrowCities ?? []).join(', ') || 'sem cidade cadastrada'}.`);
+    }
     dynamic.push(...preloadedItineraryLines(ctx.todayItems, ctx.participants));
     dynamic.push(...preloadedTaskLines(ctx.tasksDueSoon, ctx.participants));
     dynamic.push(...preloadedFlightLines(ctx, timeZone));
+    dynamic.push(...advisoryPromptLines(ctx.advisories ?? []));
+    dynamic.push(...broadcastPromptLines(ctx.dayBroadcasts ?? [], sender ? (sender.nickname ?? sender.full_name) : null));
   }
 
   return `${STATIC_PROMPT}\n${dynamic.join('\n')}`;

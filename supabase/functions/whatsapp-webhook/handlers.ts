@@ -15,6 +15,8 @@ import { toWhatsappMarkdown } from '../_shared/formatter.ts';
 import { fetchTripContext, buildSystemPrompt, localDateIso, resolveActiveTrip, type ParticipantRow, type TripRow } from '../_shared/tripContext.ts';
 import { createToolExecutor, TOOL_DECLARATIONS } from '../_shared/tripTools.ts';
 import { stagePendingWrite } from '../_shared/pendingWrites.ts';
+import { samePhone } from '../_shared/phone.ts';
+import { releaseHeldMessages } from '../_shared/proactiveDelivery.ts';
 import {
   VOUCHER_PROMPT,
   airportTimeZone,
@@ -80,6 +82,8 @@ export interface IncomingTextMessage {
   from: string;
   text: string;
   phoneNumberId: string;
+  /** Toque no botão de resposta rápida de um template ("Ver meu dia"). */
+  fromButton?: boolean;
 }
 
 export interface IncomingLocationMessage {
@@ -133,6 +137,11 @@ function parseChangeMessages(value: Record<string, unknown>): IncomingMessage[] 
       parsed.push({ kind: 'text', waMessageId: m.id, from: m.from, text: text.trim().slice(0, MAX_BODY_CHARS), phoneNumberId });
       continue;
     }
+    const buttonText = (m.button as Record<string, unknown> | undefined)?.text;
+    if (typeof buttonText === 'string' && buttonText.trim()) {
+      parsed.push({ kind: 'text', waMessageId: m.id, from: m.from, text: buttonText.trim().slice(0, MAX_BODY_CHARS), phoneNumberId, fromButton: true });
+      continue;
+    }
     const loc = m.location as Record<string, unknown> | undefined;
     if (loc && typeof loc.latitude === 'number' && typeof loc.longitude === 'number') {
       parsed.push({ kind: 'location', waMessageId: m.id, from: m.from, lat: loc.latitude, lng: loc.longitude, phoneNumberId });
@@ -157,6 +166,8 @@ export interface IncomingStatusEvent {
   status: string;
   recipientId: string | null;
   errors: IncomingStatusError[];
+  /** `entry[].id` do webhook = id da conta do WhatsApp Business; gravado na falha para diagnóstico e templates (#43). */
+  wabaId: string | null;
 }
 
 function parseStatusErrors(rawErrors: unknown): IncomingStatusError[] {
@@ -174,7 +185,7 @@ function parseStatusErrors(rawErrors: unknown): IncomingStatusError[] {
   return errors;
 }
 
-function parseChangeStatuses(value: Record<string, unknown>): IncomingStatusEvent[] {
+function parseChangeStatuses(value: Record<string, unknown>, wabaId: string | null): IncomingStatusEvent[] {
   const statuses = value.statuses;
   if (!Array.isArray(statuses)) return [];
 
@@ -188,6 +199,7 @@ function parseChangeStatuses(value: Record<string, unknown>): IncomingStatusEven
       status: s.status,
       recipientId: typeof s.recipient_id === 'string' ? s.recipient_id : null,
       errors: parseStatusErrors(s.errors),
+      wabaId,
     });
   }
   return parsed;
@@ -201,14 +213,27 @@ export function extractDeliveryStatuses(payload: unknown): IncomingStatusEvent[]
 
   const statuses: IncomingStatusEvent[] = [];
   for (const entry of entries) {
+    const entryId = (entry as Record<string, unknown>).id;
+    const wabaId = typeof entryId === 'string' ? entryId : null;
     const changes = (entry as Record<string, unknown>).changes;
     if (!Array.isArray(changes)) continue;
     for (const change of changes) {
       const value = (change as Record<string, unknown>).value as Record<string, unknown> | undefined;
-      if (value) statuses.push(...parseChangeStatuses(value));
+      if (value) statuses.push(...parseChangeStatuses(value, wabaId));
     }
   }
   return statuses;
+}
+
+/** Meta: mensagem livre fora da janela de atendimento de 24h. */
+const OUTSIDE_SERVICE_WINDOW_ERROR = 131047;
+
+function shouldHoldAfterFailure(payload: Record<string, unknown>, ev: IncomingStatusEvent): boolean {
+  return (
+    typeof payload.held_until === 'string' &&
+    payload.held === undefined &&
+    ev.errors.some(e => e.code === OUTSIDE_SERVICE_WINDOW_ERROR)
+  );
 }
 
 async function recordDeliveryFailure(supabase: SupabaseClient, ev: IncomingStatusEvent): Promise<void> {
@@ -226,7 +251,14 @@ async function recordDeliveryFailure(supabase: SupabaseClient, ev: IncomingStatu
     const { error: updateErr } = await supabase
       .from('whatsapp_messages')
       .update({
-        payload: { ...existing, delivery_status: 'failed', failed_at: new Date().toISOString(), meta_errors: ev.errors },
+        payload: {
+          ...existing,
+          delivery_status: 'failed',
+          failed_at: new Date().toISOString(),
+          meta_errors: ev.errors,
+          ...(ev.wabaId ? { waba_id: ev.wabaId } : {}),
+          ...(shouldHoldAfterFailure(existing, ev) ? { held: 'pending' } : {}),
+        },
       })
       .eq('id', row.id);
     if (updateErr) {
@@ -234,6 +266,11 @@ async function recordDeliveryFailure(supabase: SupabaseClient, ev: IncomingStatu
     }
   }
   console.error(`[whatsapp-webhook] Falha assíncrona na entrega de ${ev.waMessageId}:`, ev.errors);
+
+  // Janela de 24h fechada: o texto fica retido até a pessoa escrever, em vez
+  // de liberar a reserva — liberar fazia o trip-broadcasts reenviar a mesma
+  // mensagem a cada 15 min por 6h, todas recusadas.
+  if (ev.errors.some(e => e.code === OUTSIDE_SERVICE_WINDOW_ERROR)) return;
 
   const { error: delErr } = await supabase
     .from('trip_broadcast_deliveries')
@@ -563,7 +600,7 @@ function findVerifiedParticipant(
   if (!senderDigits) return null;
   return (
     participants.find(
-      p => (p.whatsapp_phone ?? '').replace(/\D/g, '') === senderDigits && isVerifiedParticipant(p),
+      p => samePhone(p.whatsapp_phone, senderDigits) && isVerifiedParticipant(p),
     ) ?? null
   );
 }
@@ -974,7 +1011,7 @@ function resolveSenderParticipant(
 ): ParticipantRow | null {
   const senderDigits = fromPhone.replace(/\D/g, '');
   if (senderDigits) {
-    const byPhone = participants.find(p => (p.whatsapp_phone ?? '').replace(/\D/g, '') === senderDigits);
+    const byPhone = participants.find(p => samePhone(p.whatsapp_phone, senderDigits));
     if (byPhone) return byPhone;
   }
   if (participantId) {
@@ -1112,6 +1149,34 @@ async function checkMessageLimits(
   return { allowed: true, quota, aiConfig };
 }
 
+/** A janela acabou de abrir: entrega o que ficou retido. Falha aqui não pode calar a resposta do chat. */
+async function releaseHeldSafely(
+  supabase: SupabaseClient,
+  tenantId: string,
+  msg: IncomingTextMessage,
+  now: Date,
+): Promise<number> {
+  try {
+    return await releaseHeldMessages({
+      supabase,
+      tenantId,
+      phoneNumberId: msg.phoneNumberId,
+      accessToken: getEnv('META_WA_TOKEN') ?? '',
+      phone: msg.from,
+      now,
+    });
+  } catch (err) {
+    console.error('[whatsapp-webhook] Falha ao liberar mensagens retidas:', err);
+    return 0;
+  }
+}
+
+/** Botões de resposta rápida dos templates (proactiveDelivery.ts) → pergunta que o modelo entende sem contexto. */
+const TEMPLATE_BUTTON_QUESTIONS: Record<string, string> = {
+  'Ver meu dia': 'Qual é a minha programação de hoje? Se houver aviso importante no radar de notícias, comece por ele.',
+  'Ver detalhes': 'Quais são os meus próximos compromissos da viagem e há algum aviso importante agora?',
+};
+
 async function handleMessage(supabase: SupabaseClient, msg: IncomingTextMessage): Promise<string> {
   const startedAt = Date.now();
   const otpMatch = OTP_COMMAND_RE.exec(msg.text.trim());
@@ -1128,7 +1193,14 @@ async function handleMessage(supabase: SupabaseClient, msg: IncomingTextMessage)
   const viagemMatch = VIAGEM_COMMAND_RE.exec(msg.text.trim());
   if (viagemMatch) return handleTripSwitchCommand(supabase, msg, selected, allMatches, viagemMatch[1]);
 
-  const sec = evaluateUserMessageSecurity(msg.text);
+  const released = await releaseHeldSafely(supabase, config.tenant_id, msg, now);
+  // O botão do template só pede o que ficou retido; se já foi entregue, não há pergunta para a IA.
+  if (msg.fromButton && released > 0) return `replied:held-released:${released}`;
+
+  // Nada retido (venceu ou já saiu): "Ver detalhes" sozinho não diz ao modelo do
+  // que se trata — o histórico só tem chat —, então vira uma pergunta completa.
+  const question = msg.fromButton ? (TEMPLATE_BUTTON_QUESTIONS[msg.text] ?? msg.text) : msg.text;
+  const sec = evaluateUserMessageSecurity(question);
   if (!sec.allowed) {
     await sendAndLogReply(supabase, { tenantId: config.tenant_id, phoneNumberId: msg.phoneNumberId, to: msg.from, text: sec.userMessage });
     return 'replied:security-blocked';

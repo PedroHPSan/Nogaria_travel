@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from 'jsr:@supabase/supabase-js@2';
-import { sendProactiveMessage } from '../_shared/whatsappClient.ts';
+import { sendProactive } from '../_shared/proactiveDelivery.ts';
 import {
   ITINERARY_COLUMNS,
   localDateIso,
@@ -22,6 +22,12 @@ import {
   type DigestChild,
   type DigestFlight,
 } from '../_shared/formatter.ts';
+
+// Por quanto tempo um texto retido (janela de 24h fechada) ainda vale ser
+// entregue quando a pessoa tocar no botão do template ou escrever.
+// Um "daqui a 30 min" lido uma hora depois engana mais do que ajuda.
+const ACTIVITY_REMINDER_HOLD_MINUTES = 45;
+const FLIGHT_REMINDER_HOLD_MINUTES = 3 * 60;
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -116,12 +122,6 @@ type DueFlightRow = DigestFlight & {
   passenger_ids: unknown;
 };
 
-function proactiveTemplateConfig(): { templateName: string | null; templateLanguage: string } {
-  return {
-    templateName: Deno.env.get('META_WA_FALLBACK_TEMPLATE_NAME') ?? null,
-    templateLanguage: Deno.env.get('META_WA_FALLBACK_TEMPLATE_LANG') ?? 'pt_BR',
-  };
-}
 
 async function flightReminderAlreadySent(
   supabase: SupabaseClient,
@@ -160,13 +160,17 @@ async function deliverFlightReminder(
     tripTimezone: config.timezone,
   });
   try {
-    const sent = await sendProactiveMessage({
+    const sent = await sendProactive({
+      supabase,
+      tenantId: config.tenant_id,
       phoneNumberId: config.phone_number_id,
       accessToken: metaToken,
       to: phone,
       text,
       recipientName,
-      ...proactiveTemplateConfig(),
+      template: { kind: 'reminder' },
+      holdMinutes: FLIGHT_REMINDER_HOLD_MINUTES,
+      urgent: true,
     });
     await supabase.from('whatsapp_messages').insert({
       tenant_id: config.tenant_id,
@@ -175,7 +179,7 @@ async function deliverFlightReminder(
       sender_phone: phone,
       body: text,
       kind: 'reminder',
-      payload: { flight_id: flight.id, participant_id: recipient.id },
+      payload: { ...sent.payload, flight_id: flight.id, participant_id: recipient.id },
     });
     return 'sent';
   } catch (err) {
@@ -258,13 +262,16 @@ async function deliverActivityReminder(
   const phone = recipient.whatsapp_phone!.replace(/\D/g, '');
   const recipientName = recipient.nickname ?? recipient.full_name;
   try {
-    const sent = await sendProactiveMessage({
+    const sent = await sendProactive({
+      supabase,
+      tenantId: config.tenant_id,
       phoneNumberId: config.phone_number_id,
       accessToken: metaToken,
       to: phone,
       text,
       recipientName,
-      ...proactiveTemplateConfig(),
+      template: { kind: 'reminder' },
+      holdMinutes: ACTIVITY_REMINDER_HOLD_MINUTES,
     });
     await supabase.from('whatsapp_messages').insert({
       tenant_id: config.tenant_id,
@@ -273,6 +280,7 @@ async function deliverActivityReminder(
       sender_phone: phone,
       body: text,
       kind: 'reminder',
+      payload: sent.payload,
     });
     return 'sent';
   } catch (err) {
