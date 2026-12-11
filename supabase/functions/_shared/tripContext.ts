@@ -38,7 +38,7 @@ export interface TripContext {
   /** Cidades do roteiro de amanhã (as de hoje saem de todayItems). */
   tomorrowCities?: string[];
   /** Mensagens programadas de hoje e amanhã: o bot precisa saber o que a família recebeu para responder sobre elas. */
-  dayBroadcasts?: { sendAt: string; body: string }[];
+  dayBroadcasts?: { sendAt: string; body: string; participantIds: string[] }[];
   /** Radar de notícias de hoje e amanhã (greves, fechamentos, alertas). */
   advisories?: AdvisorySnapshot[];
 }
@@ -161,7 +161,7 @@ export async function fetchTripContext(
     // Janela larga em UTC (o fuso do tenant não está aqui): de ontem 12h a depois de amanhã.
     supabase
       .from('trip_broadcasts')
-      .select('send_at, body')
+      .select('send_at, body, participant_ids')
       .eq('trip_id', trip.id)
       .eq('enabled', true)
       .gte('send_at', `${addDaysIso(dateIso, -1)}T12:00:00Z`)
@@ -188,7 +188,11 @@ export async function fetchTripContext(
     nextFlight: upcomingFlights[0] ?? null,
     upcomingFlights,
     tomorrowCities: distinctCities((tomorrowRes.data ?? []) as Record<string, unknown>[]),
-    dayBroadcasts: (broadcastsRes.data ?? []).map(b => ({ sendAt: String(b.send_at), body: String(b.body) })),
+    dayBroadcasts: (broadcastsRes.data ?? []).map(b => ({
+      sendAt: String(b.send_at),
+      body: String(b.body),
+      participantIds: Array.isArray(b.participant_ids) ? b.participant_ids.map(String) : [],
+    })),
     advisories,
   };
 }
@@ -204,6 +208,19 @@ function distinctCities(items: Record<string, unknown>[]): string[] {
 
 /** Texto programado numa linha só e curto: o prompt precisa do assunto, não da formatação. */
 const MAX_BROADCAST_PROMPT_CHARS = 600;
+/**
+ * Mesmas regras de quem recebe (broadcastScheduler.eligibleRecipients): lista
+ * vazia = todos os adultos; dirigida = só quem está nela; menor nunca. Sem
+ * remetente identificado, só as mensagens gerais.
+ */
+function broadcastsVisibleTo(
+  broadcasts: { sendAt: string; body: string; participantIds: string[] }[],
+  sender: ParticipantRow | null | undefined,
+): { sendAt: string; body: string }[] {
+  if (sender?.is_minor) return [];
+  return broadcasts.filter(b => b.participantIds.length === 0 || (sender ? b.participantIds.includes(sender.id) : false));
+}
+
 function broadcastPromptLines(broadcasts: { sendAt: string; body: string }[], senderName: string | null): string[] {
   if (broadcasts.length === 0) return [];
   const lines = ['Mensagens programadas desta janela (a família recebeu ou vai receber; use para responder perguntas sobre elas, sem repetir o texto):'];
@@ -494,7 +511,9 @@ export function buildSystemPrompt(
     dynamic.push(...preloadedTaskLines(ctx.tasksDueSoon, ctx.participants));
     dynamic.push(...preloadedFlightLines(ctx, timeZone));
     dynamic.push(...advisoryPromptLines(ctx.advisories ?? []));
-    dynamic.push(...broadcastPromptLines(ctx.dayBroadcasts ?? [], sender ? (sender.nickname ?? sender.full_name) : null));
+    dynamic.push(
+      ...broadcastPromptLines(broadcastsVisibleTo(ctx.dayBroadcasts ?? [], sender), sender ? (sender.nickname ?? sender.full_name) : null),
+    );
   }
 
   return `${STATIC_PROMPT}\n${dynamic.join('\n')}`;

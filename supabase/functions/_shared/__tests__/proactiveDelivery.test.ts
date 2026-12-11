@@ -116,8 +116,14 @@ describe('sendProactive', () => {
     ]);
   });
 
+  const templateSent = (id: string, extra: Record<string, unknown> = {}) => {
+    const row = heldRow(id, 30, minutesAhead(300));
+    row.payload = { ...row.payload, delivery_mode: 'template', ...extra };
+    return row;
+  };
+
   it('já há template sem resposta: retém o novo texto sem mandar outro template (evita spam)', async () => {
-    const supabase = createTestSupabase({ whatsapp_messages: [heldRow('pendente', 30, minutesAhead(300))] });
+    const supabase = createTestSupabase({ whatsapp_messages: [templateSent('pendente')] });
     const result = await sendProactive({ ...baseInput(supabase), text: 'Só conferindo o roteiro!' });
 
     expect(result).toMatchObject({ mode: 'held', waMessageId: null, payload: { held: 'pending', delivery_mode: 'held_only' } });
@@ -125,8 +131,21 @@ describe('sendProactive', () => {
     expect(sendTextMessage).not.toHaveBeenCalled();
   });
 
+  it('template que a Meta reportou como falho não conta como aviso: o próximo envio tenta de novo', async () => {
+    const supabase = createTestSupabase({ whatsapp_messages: [templateSent('falhou', { delivery_status: 'failed' })] });
+    const result = await sendProactive(baseInput(supabase));
+
+    expect(result.mode).toBe('template');
+    expect(sendTemplateMessage).toHaveBeenCalledOnce();
+  });
+
+  it('texto só retido (sem template) também não conta como aviso', async () => {
+    const supabase = createTestSupabase({ whatsapp_messages: [heldRow('so-retido', 30, minutesAhead(300))] });
+    expect((await sendProactive(baseInput(supabase))).mode).toBe('template');
+  });
+
   it('urgente (voo, perigo) manda o template mesmo com outro pendente', async () => {
-    const supabase = createTestSupabase({ whatsapp_messages: [heldRow('pendente', 30, minutesAhead(300))] });
+    const supabase = createTestSupabase({ whatsapp_messages: [templateSent('pendente')] });
     const result = await sendProactive({ ...baseInput(supabase), urgent: true });
 
     expect(result.mode).toBe('template');
@@ -179,6 +198,20 @@ describe('selectHeldForRelease', () => {
     expect(release.map(r => r.id)).toEqual(['digest', 'checkin-novo', 'aviso']);
     expect(expire.map(r => r.id)).toEqual(['vencida']);
     expect(supersede.map(r => r.id)).toEqual(['checkin-velho']);
+  });
+
+  it('avisos e alertas diferentes nunca se substituem; o que passa do teto fica para depois', () => {
+    const rows = [
+      heldRow('voo', 50, minutesAhead(120), REGISTERED_PHONE, 'reminder'),
+      heldRow('atividade', 40, minutesAhead(30), REGISTERED_PHONE, 'reminder'),
+      heldRow('alerta-madri', 30, minutesAhead(300), REGISTERED_PHONE, 'alert'),
+      heldRow('alerta-toledo', 20, minutesAhead(300), REGISTERED_PHONE, 'alert'),
+      heldRow('quinto', 10, minutesAhead(300), REGISTERED_PHONE, 'broadcast'),
+    ];
+    const { release, supersede } = selectHeldForRelease(rows, META_WA_ID, NOW);
+
+    expect(release.map(r => r.id)).toEqual(['voo', 'atividade', 'alerta-madri', 'alerta-toledo']);
+    expect(supersede).toEqual([]);
   });
 });
 

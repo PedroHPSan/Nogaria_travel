@@ -45,6 +45,11 @@ const MAX_ATTRACTIONS_IN_QUERY = 8;
 const SEVERITY_RANK: Record<AdvisorySeverity, number> = { danger: 0, warning: 1, info: 2 };
 const SEVERITY_EMOJI: Record<AdvisorySeverity, string> = { danger: '🚨', warning: '⚠️', info: 'ℹ️' };
 
+/** Mesma comparação de `citiesByDate`: "Roma", "roma" e "Roma " são a mesma cidade. */
+function sameCity(a: unknown, b: string): boolean {
+  return typeof a === 'string' && a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
 /** Cidades de cada data, na ordem em que aparecem no roteiro (só itens com cidade). */
 export function citiesByDate(items: Array<{ date?: unknown; city?: unknown }>, dates: string[]): Map<string, string[]> {
   const result = new Map<string, string[]>(dates.map(d => [d, []]));
@@ -289,7 +294,7 @@ export async function refreshTripAdvisories(input: {
     targets.slice(0, MAX_SEARCHES_PER_RUN).map(async ({ dateIso, city }) => {
       // Deslocamentos não são atrações: não vale gastar a busca com "Saída de Madri".
       const attractions = items
-        .filter(i => i.date === dateIso && i.city === city && i.counts_toward_completion !== false)
+        .filter(i => i.date === dateIso && sameCity(i.city, city) && i.counts_toward_completion !== false)
         .map(i => String(i.title));
       const query = buildAdvisoryQuery({ city, country: null, dateIso, todayIso, attractions });
       const found = await withTimeout(input.search(query), SEARCH_TIME_BUDGET_MS, `radar ${city} ${dateIso}`);

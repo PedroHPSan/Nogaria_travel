@@ -475,7 +475,7 @@ describe('buildSystemPrompt — pré-carregamento do dia', () => {
             items: [{ category: 'closure', severity: 'warning', title: 'Alcázar fechado', summary: 'Obras até sexta.', source: 'Prefeitura', published: '2026-08-24' }],
           },
         ],
-        dayBroadcasts: [{ sendAt: '2026-08-25T07:20:00Z', body: '🏰 *Bom dia de Toledo, {nome}!*\nProcurem o *Transparente*.' }],
+        dayBroadcasts: [{ sendAt: '2026-08-25T07:20:00Z', body: '🏰 *Bom dia de Toledo, {nome}!*\nProcurem o *Transparente*.', participantIds: [] }],
       },
       '2026-08-25',
       'America/New_York',
@@ -487,6 +487,25 @@ describe('buildSystemPrompt — pré-carregamento do dia', () => {
     expect(prompt).toContain('[warning] 2026-08-25 Toledo: Alcázar fechado — Obras até sexta. (fonte: Prefeitura, 2026-08-24)');
     expect(prompt).toContain('2026-08-25 07:20 UTC: 🏰 Bom dia de Toledo, Gabi! Procurem o Transparente.');
     expect(prompt).toContain('Guia local:');
+  });
+
+  it('mensagem programada dirigida a outra pessoa não entra no prompt de quem está conversando; menor não vê nenhuma', () => {
+    const withBroadcasts = {
+      ...ctx,
+      dayBroadcasts: [
+        { sendAt: '2026-08-25T07:00:00Z', body: 'Para todos', participantIds: [] },
+        { sendAt: '2026-08-25T08:00:00Z', body: 'Surpresa só para a Dé', participantIds: ['2'] },
+      ],
+    };
+    const adult = { id: '9', full_name: 'Pedro', nickname: 'Pedro', is_minor: false, height_cm: 180, whatsapp_phone: null, can_manage_itinerary: true, can_manage_budget: true };
+    const at = new Date('2026-08-25T15:00:00Z');
+
+    const forAdult = buildSystemPrompt(withBroadcasts, '2026-08-25', 'America/New_York', at, adult);
+    expect(forAdult).toContain('Para todos');
+    expect(forAdult).not.toContain('Surpresa só para a Dé');
+
+    const forMinor = buildSystemPrompt(withBroadcasts, '2026-08-25', 'America/New_York', at, { ...adult, id: '3', is_minor: true });
+    expect(forMinor).not.toContain('Para todos');
   });
 });
 
@@ -1166,6 +1185,31 @@ describe('whatsapp-webhook — OTP START, verificação, shared platform routing
     expect(held?.payload).toMatchObject({ held: 'released' });
   });
 
+  it('localização compartilhada também reabre a janela e entrega o que estava retido', async () => {
+    const supabase = createWebhookTestSupabase({
+      seed: {
+        whatsapp_messages: [
+          {
+            id: 'held-loc',
+            tenant_id: 't1',
+            direction: 'outbound',
+            sender_phone: '5511999990001',
+            body: 'Resumo do dia',
+            kind: 'digest',
+            created_at: new Date(Date.now() - 30 * 60_000).toISOString(),
+            payload: { held: 'pending', held_until: new Date(Date.now() + 60 * 60_000).toISOString() },
+          },
+        ],
+      },
+    });
+
+    await processMessages(supabase, [
+      { kind: 'location', waMessageId: 'wamid.loc', from: '5511999990001', lat: 40.4, lng: -3.7, phoneNumberId: 'pn1' },
+    ]);
+
+    expect(sendTextMessage).toHaveBeenCalledWith(expect.objectContaining({ text: 'Resumo do dia' }));
+  });
+
   it('botão sem nada retido vira pergunta normal para a IA ("Ver meu dia")', async () => {
     vi.mocked(chatWithTools).mockResolvedValue({
       text: 'Hoje: Toledo!',
@@ -1831,6 +1875,18 @@ describe('rastreamento de falhas de entrega (statuses[])', () => {
       waba_id: 'waba-123',
     });
     expect(supabase.tables.trip_broadcast_deliveries).toHaveLength(2);
+  });
+
+  it('131047 que chega antes da linha existir (corrida com o insert) libera a reserva em vez de perder a mensagem', async () => {
+    const supabase = createWebhookTestSupabase({
+      seed: { trip_broadcast_deliveries: [{ id: 'del-1', wa_message_id: 'wamid.rapido', participant_id: 'p1' }] },
+    });
+
+    await processDeliveryStatuses(supabase, [
+      { waMessageId: 'wamid.rapido', status: 'failed', recipientId: null, errors: [{ code: 131047 }], wabaId: null },
+    ]);
+
+    expect(supabase.tables.trip_broadcast_deliveries).toEqual([]);
   });
 
   it('outra falha (não 131047) segue liberando a reserva do broadcast para nova tentativa', async () => {

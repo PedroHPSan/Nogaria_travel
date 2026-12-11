@@ -10,7 +10,9 @@
  */
 
 /** Celular brasileiro com o nono dígito: 55 + DDD + 9 + 8 dígitos. */
-const BR_MOBILE_WITH_NINTH_DIGIT = /^55(\d{2})9(\d{8})$/;
+// Só celular: depois do 9, o número antigo de 8 dígitos começa com 6-9 (fixo
+// começa com 2-5). Dobrar fora dessa faixa poderia casar duas linhas distintas.
+const BR_MOBILE_WITH_NINTH_DIGIT = /^55(\d{2})9([6-9]\d{7})$/;
 
 export function phoneDigits(phone: string | null | undefined): string {
   return (phone ?? '').replace(/\D/g, '');

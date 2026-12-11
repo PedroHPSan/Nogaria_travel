@@ -14,8 +14,8 @@ import { MetaApiError, sendTemplateMessage, sendTextMessage } from './whatsappCl
 
 /** Janela da Meta é 24h; a margem cobre relógio e a demora entre ler e enviar. */
 const SERVICE_WINDOW_MINUTES = 24 * 60 - 30;
-/** Teto de mensagens retidas entregues de uma vez quando a pessoa volta a falar. */
-const MAX_RELEASED_PER_INBOUND = 3;
+/** Teto de mensagens retidas entregues de uma vez quando a pessoa volta a falar (o resto fica para a próxima). */
+const MAX_RELEASED_PER_INBOUND = 4;
 /** Parâmetro de template não aceita quebra de linha e precisa caber numa frase. */
 const MAX_TEMPLATE_PARAM_CHARS = 160;
 const DEFAULT_RECIPIENT_NAME = 'viajante';
@@ -177,7 +177,18 @@ export interface HeldMessageRow {
   payload: Record<string, unknown>;
 }
 
-/** Separa as retidas desta pessoa em: entregar (a mais recente de cada tipo, em ordem), vencidas e substituídas. */
+/**
+ * Tipos em que a mensagem nova substitui a anterior inteira (o último digest,
+ * o último check-in). Avisos de atividade, de voo e alertas falam de coisas
+ * diferentes e nunca são descartados por existir outro do mesmo tipo.
+ */
+const SUPERSEDING_KINDS = new Set(['digest', 'checkin', 'budget_checkin']);
+
+/**
+ * Separa as retidas desta pessoa em: entregar agora (em ordem, até o teto),
+ * vencidas e substituídas. O que passar do teto continua retido para a
+ * próxima mensagem da pessoa.
+ */
 export function selectHeldForRelease(
   rows: HeldMessageRow[],
   phone: string,
@@ -194,14 +205,14 @@ export function selectHeldForRelease(
     if (Number.isFinite(until) && until > now.getTime()) fresh.push(row);
     else expire.push(row);
   }
-  // Só a mais recente de cada tipo: três check-ins retidos são a mesma pergunta
-  // repetida, e o último digest já substitui o anterior.
-  const newestByKind = new Map<string, HeldMessageRow>();
-  for (const row of fresh) newestByKind.set(row.kind ?? 'unknown', row);
-  const newest = [...newestByKind.values()].sort((a, b) => a.created_at.localeCompare(b.created_at));
-  const release = newest.slice(-MAX_RELEASED_PER_INBOUND);
-  const supersede = fresh.filter(row => !release.includes(row));
-  return { release, expire, supersede };
+
+  const newestOfKind = new Map<string, HeldMessageRow>();
+  for (const row of fresh) {
+    if (row.kind && SUPERSEDING_KINDS.has(row.kind)) newestOfKind.set(row.kind, row);
+  }
+  const supersede = fresh.filter(row => row.kind && SUPERSEDING_KINDS.has(row.kind) && newestOfKind.get(row.kind) !== row);
+  const deliverable = fresh.filter(row => !supersede.includes(row));
+  return { release: deliverable.slice(0, MAX_RELEASED_PER_INBOUND), expire, supersede };
 }
 
 const HELD_LOOKBACK_HOURS = 48;
@@ -220,9 +231,16 @@ async function loadPendingHeldRows(supabase: SupabaseClient, tenantId: string, n
   return (data ?? []) as HeldMessageRow[];
 }
 
+/**
+ * A pessoa já foi avisada por um template que (até onde se sabe) chegou e
+ * ainda não respondeu? Template que a Meta reportou como falho não conta:
+ * senão um template pausado ou recusado calaria a pessoa pelo resto do dia.
+ */
 async function hasPendingHeld(supabase: SupabaseClient, tenantId: string, phone: string, now: Date): Promise<boolean> {
-  const { release } = selectHeldForRelease(await loadPendingHeldRows(supabase, tenantId, now), phone, now);
-  return release.length > 0;
+  const { release, supersede } = selectHeldForRelease(await loadPendingHeldRows(supabase, tenantId, now), phone, now);
+  return [...release, ...supersede].some(
+    row => row.payload.delivery_mode === 'template' && row.payload.delivery_status !== 'failed',
+  );
 }
 
 async function setHeldStatus(
@@ -230,14 +248,26 @@ async function setHeldStatus(
   row: HeldMessageRow,
   status: HeldStatus,
   extra: Record<string, unknown> = {},
+  expectedStatus: HeldStatus = 'pending',
 ): Promise<boolean> {
-  // Condicional em held=pending: duas mensagens seguidas da mesma pessoa
+  // Relê o payload logo antes de gravar: o webhook de status pode ter anotado
+  // a falha de entrega (meta_errors, waba_id) depois da leitura da fila.
+  // Sobra uma janela de milissegundos entre esta leitura e o update.
+  const { data: current, error: readErr } = await supabase
+    .from('whatsapp_messages')
+    .select('payload')
+    .eq('id', row.id)
+    .maybeSingle();
+  if (readErr) throw new Error(`Erro ao reler mensagem retida: ${readErr.message}`);
+  const payload = (current?.payload ?? row.payload) as Record<string, unknown>;
+
+  // Condicional no status esperado: duas mensagens seguidas da mesma pessoa
   // disparam duas liberações em paralelo, e só uma pode entregar cada texto.
   const { data, error } = await supabase
     .from('whatsapp_messages')
-    .update({ payload: { ...row.payload, ...extra, held: status } })
+    .update({ payload: { ...payload, ...extra, held: status } })
     .eq('id', row.id)
-    .contains('payload', { held: 'pending' })
+    .contains('payload', { held: expectedStatus })
     .select('id');
   if (error) throw new Error(`Erro ao atualizar mensagem retida: ${error.message}`);
   return Array.isArray(data) && data.length > 0;
@@ -269,10 +299,7 @@ export async function releaseHeldMessages(input: {
       released++;
     } catch (err) {
       console.error(`[proactive] Falha ao entregar mensagem retida ${row.id}:`, err);
-      await input.supabase
-        .from('whatsapp_messages')
-        .update({ payload: { ...row.payload, held: 'pending' } })
-        .eq('id', row.id);
+      await setHeldStatus(input.supabase, row, 'pending', { released_at: null }, 'released');
     }
   }
   return released;

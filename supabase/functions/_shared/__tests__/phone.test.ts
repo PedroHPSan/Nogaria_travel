@@ -12,6 +12,11 @@ describe('samePhone', () => {
     expect(samePhone('+34 612 345 678', '34612345678')).toBe(true);
   });
 
+  it('não dobra fora da faixa de celular (depois do 9 vem 6-9): fixo com 9 na frente é outra linha', () => {
+    expect(canonicalPhone('5521932221111')).toBe('5521932221111');
+    expect(samePhone('5521932221111', '552132221111')).toBe(false);
+  });
+
   it('não casa números diferentes nem DDD diferente', () => {
     expect(samePhone('5521988887777', '5521988887778')).toBe(false);
     expect(samePhone('5521988887777', '5531988887777')).toBe(false);

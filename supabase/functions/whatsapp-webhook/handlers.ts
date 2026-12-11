@@ -237,6 +237,7 @@ function shouldHoldAfterFailure(payload: Record<string, unknown>, ev: IncomingSt
 }
 
 async function recordDeliveryFailure(supabase: SupabaseClient, ev: IncomingStatusEvent): Promise<void> {
+  let heldForRelease = false;
   const { data: row, error: lookupErr } = await supabase
     .from('whatsapp_messages')
     .select('id, payload')
@@ -248,6 +249,7 @@ async function recordDeliveryFailure(supabase: SupabaseClient, ev: IncomingStatu
     const existing = typeof row.payload === 'object' && row.payload !== null && !Array.isArray(row.payload)
       ? (row.payload as Record<string, unknown>)
       : {};
+    const hold = shouldHoldAfterFailure(existing, ev);
     const { error: updateErr } = await supabase
       .from('whatsapp_messages')
       .update({
@@ -257,20 +259,23 @@ async function recordDeliveryFailure(supabase: SupabaseClient, ev: IncomingStatu
           failed_at: new Date().toISOString(),
           meta_errors: ev.errors,
           ...(ev.wabaId ? { waba_id: ev.wabaId } : {}),
-          ...(shouldHoldAfterFailure(existing, ev) ? { held: 'pending' } : {}),
+          ...(hold ? { held: 'pending' } : {}),
         },
       })
       .eq('id', row.id);
     if (updateErr) {
       console.warn(`[whatsapp-webhook] Falha ao atualizar payload de ${ev.waMessageId}:`, updateErr.message);
     }
+    heldForRelease = hold && !updateErr;
   }
   console.error(`[whatsapp-webhook] Falha assíncrona na entrega de ${ev.waMessageId}:`, ev.errors);
 
-  // Janela de 24h fechada: o texto fica retido até a pessoa escrever, em vez
-  // de liberar a reserva — liberar fazia o trip-broadcasts reenviar a mesma
-  // mensagem a cada 15 min por 6h, todas recusadas.
-  if (ev.errors.some(e => e.code === OUTSIDE_SERVICE_WINDOW_ERROR)) return;
+  // Janela de 24h fechada e o texto ficou retido: ele sai quando a pessoa
+  // escrever, então a reserva fica — liberá-la fazia o trip-broadcasts reenviar
+  // a mesma mensagem a cada 15 min por 6h. Se não deu para reter (o status
+  // chegou antes do insert da linha, ou a leitura falhou), libera como antes:
+  // o reenvio agora checa a janela e vai por template, sem repetir a recusa.
+  if (heldForRelease) return;
 
   const { error: delErr } = await supabase
     .from('trip_broadcast_deliveries')
@@ -818,6 +823,8 @@ async function handleLocationMessage(supabase: SupabaseClient, msg: IncomingLoca
   if ((await insertInboundMessage(supabase, config.tenant_id, msg, '[localização compartilhada]')) === 'duplicate') {
     return 'ignored:duplicate';
   }
+  // Qualquer mensagem reabre a janela de 24h, não só texto.
+  await releaseHeldSafely(supabase, config.tenant_id, msg, new Date());
 
   const { error: upsertErr } = await supabase.from('participant_locations').upsert(
     { tenant_id: config.tenant_id, trip_id: trip.id, participant_id: participant.id, lat: msg.lat, lng: msg.lng, shared_at: new Date().toISOString() },
@@ -920,6 +927,7 @@ async function handleMediaMessage(supabase: SupabaseClient, msg: IncomingMediaMe
 
   const { config, participant, todayIso } = route.selected;
   if ((await insertInboundMessage(supabase, config.tenant_id, msg, '[documento enviado]')) === 'duplicate') return 'ignored:duplicate';
+  await releaseHeldSafely(supabase, config.tenant_id, msg, now);
 
   if (!participant.can_manage_itinerary) {
     await sendAndLogReply(supabase, {
@@ -1153,7 +1161,7 @@ async function checkMessageLimits(
 async function releaseHeldSafely(
   supabase: SupabaseClient,
   tenantId: string,
-  msg: IncomingTextMessage,
+  msg: Pick<IncomingMessage, 'phoneNumberId' | 'from'>,
   now: Date,
 ): Promise<number> {
   try {

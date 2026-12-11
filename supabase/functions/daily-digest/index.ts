@@ -109,6 +109,7 @@ if (typeof Deno !== 'undefined' && typeof Deno.serve === 'function') {
 
     const now = new Date();
     const summary: Record<string, string> = {};
+    const radarRuns: Array<() => Promise<void>> = [];
 
     for (const rawConfig of configs ?? []) {
       const plan = extractTenantPlan(rawConfig.tenants as TenantPlanRelation);
@@ -159,12 +160,16 @@ if (typeof Deno !== 'undefined' && typeof Deno.serve === 'function') {
         summary[config.tenant_id] = results.join(' | ');
       }
 
-      // Toda execução, DEPOIS do digest (busca lenta não pode atrasá-lo): o
-      // radar renova cada cidade no máximo a cada 6h, então o digest usa o
-      // retrato da rodada anterior — no máximo uma hora mais velho que este.
-      const radarResult = await runAdvisoryRadar(supabase, config, todayIso, now, metaToken);
-      if (radarResult) summary[`${config.tenant_id}:radar`] = radarResult;
+      radarRuns.push(async () => {
+        const radarResult = await runAdvisoryRadar(supabase, config, todayIso, now, metaToken);
+        if (radarResult) summary[`${config.tenant_id}:radar`] = radarResult;
+      });
     }
+
+    // Depois de TODOS os digests e em paralelo entre tenants: busca lenta não
+    // pode atrasar nem derrubar o digest de ninguém. O radar renova cada cidade
+    // no máximo a cada 6h, então o digest usa o retrato da rodada anterior.
+    await Promise.allSettled(radarRuns.map(run => run()));
 
     return json({ summary });
   });
@@ -733,12 +738,13 @@ async function logRadarUsage(
   if (error) console.error(`[daily-digest] Falha ao registrar custo do radar (tenant ${tenantId}): ${error.message}`);
 }
 
-async function dangerAlertAlreadySent(supabase: SupabaseClient, tenantId: string, key: string): Promise<boolean> {
+async function dangerAlertAlreadySent(supabase: SupabaseClient, tenantId: string, key: string, phone: string): Promise<boolean> {
   const { data, error } = await supabase
     .from('whatsapp_messages')
     .select('id')
     .eq('tenant_id', tenantId)
     .eq('kind', 'alert')
+    .eq('sender_phone', phone)
     .contains('payload', { alert: 'advisory', advisory_key: key })
     .limit(1);
   if (error) throw new Error(`Erro ao consultar alertas do radar: ${error.message}`);
@@ -775,9 +781,14 @@ async function sendDangerAdvisoryAlerts(
     p => !p.is_minor && p.can_manage_itinerary === true && p.whatsapp_phone && verifiedIds.has(p.id),
   );
 
+  if (recipients.length === 0) {
+    console.warn(`[daily-digest] Radar com ${dangers.length} alerta(s) de perigo e nenhum organizador com WhatsApp verificado (tenant ${config.tenant_id}).`);
+    return 0;
+  }
+
+  // Conta envios reais, por pessoa: quem falhou nesta rodada tenta de novo na próxima.
   let alerted = 0;
   for (const { snapshot, item, key } of dangers) {
-    if (await dangerAlertAlreadySent(supabase, config.tenant_id, key)) continue;
     const when = snapshot.for_date === dates[0] ? 'hoje' : 'amanhã';
     const text = [
       `🚨 *Alerta para ${when} em ${snapshot.city}: ${item.title}*`,
@@ -787,6 +798,7 @@ async function sendDangerAdvisoryAlerts(
     for (const recipient of recipients) {
       const phone = String(recipient.whatsapp_phone).replace(/\D/g, '');
       try {
+        if (await dangerAlertAlreadySent(supabase, config.tenant_id, key, phone)) continue;
         const sent = await sendProactive({
           supabase,
           tenantId: config.tenant_id,
@@ -808,11 +820,11 @@ async function sendDangerAdvisoryAlerts(
           kind: 'alert',
           payload: { ...sent.payload, alert: 'advisory', advisory_key: key },
         });
+        alerted++;
       } catch (err) {
         console.error(`[daily-digest] Falha ao enviar alerta do radar para ${phone}:`, err);
       }
     }
-    alerted++;
   }
   return alerted;
 }
