@@ -1,5 +1,6 @@
 import type { SupabaseClient } from 'jsr:@supabase/supabase-js@2';
 import type { ParticipantRow } from '../tripContext.ts';
+import { samePhone } from '../phone.ts';
 import {
   MAX_SEARCH_CANDIDATES,
   type ItineraryMatch,
@@ -95,9 +96,7 @@ export function findParticipant(participants: ParticipantRow[], nameOrNick: stri
 }
 
 export function findParticipantByPhone(participants: ParticipantRow[], phone: string): ParticipantRow | null {
-  const digits = phone.replace(/\D/g, '');
-  if (!digits) return null;
-  return participants.find(p => (p.whatsapp_phone ?? '').replace(/\D/g, '') === digits) ?? null;
+  return participants.find(p => samePhone(p.whatsapp_phone, phone)) ?? null;
 }
 
 /**
