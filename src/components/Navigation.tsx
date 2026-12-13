@@ -13,6 +13,7 @@ import {
   FileSpreadsheet,
   Lightbulb,
   Activity,
+  Gauge,
   MoreHorizontal,
   X
 } from 'lucide-react';
@@ -31,7 +32,8 @@ export type NavTab =
   | 'audit'
   | 'ideas'
   | 'ai'
-  | 'monitor';
+  | 'monitor'
+  | 'platform';
 
 type NavGroup = 'hoje' | 'planejamento' | 'dinheiro' | 'controle';
 
@@ -43,6 +45,8 @@ interface NavigationProps {
   pendingTaskCount: number;
   /** Aba Monitor só aparece para admin do tenant. */
   showMonitor?: boolean;
+  /** Super admin da plataforma (platform_admins). */
+  showPlatform?: boolean;
 }
 
 interface TabDef {
@@ -67,7 +71,8 @@ export const Navigation: React.FC<NavigationProps> = ({
   auditCount,
   participantCount,
   pendingTaskCount,
-  showMonitor = false
+  showMonitor = false,
+  showPlatform = false
 }) => {
   const [openSheet, setOpenSheet] = useState<NavGroup | null>(null);
 
@@ -86,6 +91,9 @@ export const Navigation: React.FC<NavigationProps> = ({
     { id: 'ideas', group: 'controle', label: 'Brainstorm', short: 'Ideias', icon: Lightbulb },
     ...(showMonitor
       ? [{ id: 'monitor' as const, group: 'controle' as const, label: 'Monitor do bot', short: 'Monitor', icon: Activity }]
+      : []),
+    ...(showPlatform
+      ? [{ id: 'platform' as const, group: 'controle' as const, label: 'Plataforma (super admin)', short: 'Plataforma', icon: Gauge }]
       : [])
   ];
 

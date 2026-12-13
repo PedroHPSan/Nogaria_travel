@@ -22,12 +22,16 @@ import { AiCopilotView } from './features/ai/AiCopilotView';
 import { DailyBriefingView } from './features/briefing/DailyBriefingView';
 import { DREView } from './features/financial/DREView';
 import { MonitorView } from './features/monitor/MonitorView';
+import { PlatformAdminView } from './features/monitor/platform/PlatformAdminView';
+import { platformClient, usageEventClient } from './data/platformClient';
+import { usePlatformAdmin } from './data/usePlatformAdmin';
+import { useScreenViewTracking } from './data/useScreenViewTracking';
 import { WriteFailureBanner } from './components/WriteFailureBanner';
 
 const ACTIVE_TAB_SESSION_KEY = 'ANTIGRAVITY_TRAVEL_PLATFORM_V1_active_tab';
 const VALID_TABS: NavTab[] = [
   'dashboard', 'briefing', 'dre', 'participants', 'logistics', 'itinerary',
-  'purchases', 'financial', 'tasks_decisions', 'documents', 'audit', 'ideas', 'ai', 'monitor'
+  'purchases', 'financial', 'tasks_decisions', 'documents', 'audit', 'ideas', 'ai', 'monitor', 'platform'
 ];
 
 function getInitialTab(): NavTab {
@@ -40,8 +44,11 @@ function getInitialTab(): NavTab {
 
 function MainAppContent() {
   const [activeTab, setActiveTabState] = useState<NavTab>(getInitialTab);
-  const { auditFindings, participants, tasks } = useTrip();
-  const { activeRole } = useAuth();
+  const { auditFindings, participants, tasks, trips, activeTrip } = useTrip();
+  const { activeRole, activeTenantId, session } = useAuth();
+  const isPlatformAdmin = usePlatformAdmin(platformClient, session?.user.id ?? null);
+  const trackedTripId = trips.some(t => t.id === activeTrip.id) ? activeTrip.id : null;
+  useScreenViewTracking(usageEventClient, activeTab, activeTenantId, trackedTripId);
 
   const unresolvedAuditCount = auditFindings.filter(f => !f.resolved).length;
   const pendingTaskCount = tasks.filter(t => t.status === 'pending' || t.status === 'in_progress').length;
@@ -66,6 +73,7 @@ function MainAppContent() {
         participantCount={participants.length}
         pendingTaskCount={pendingTaskCount}
         showMonitor={activeRole === 'admin'}
+        showPlatform={isPlatformAdmin}
       />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 pt-2">
@@ -126,6 +134,10 @@ function MainAppContent() {
 
         {activeTab === 'monitor' && (
           <MonitorView />
+        )}
+
+        {activeTab === 'platform' && (
+          <PlatformAdminView isPlatformAdmin={isPlatformAdmin} />
         )}
       </main>
     </div>
