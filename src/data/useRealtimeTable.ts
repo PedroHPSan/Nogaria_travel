@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useEffectEvent } from 'react';
 
 /**
  * Payload mínimo de um evento `postgres_changes` do Realtime do supabase-js —
@@ -61,6 +61,18 @@ export function useRealtimeTable<TRow>({
   onUpdate,
   onDelete,
 }: UseRealtimeTableOpts<TRow>): void {
+  // Os chamadores passam closures novas a cada render; como evento de efeito,
+  // o canal sempre chama a versão mais recente sem reassinar o Realtime (#126).
+  const handleChange = useEffectEvent((payload: RealtimePostgresChangePayload) => {
+    if (payload.eventType === 'INSERT') {
+      onInsert(payload.new as TRow);
+    } else if (payload.eventType === 'UPDATE') {
+      onUpdate(payload.new as TRow);
+    } else if (payload.eventType === 'DELETE') {
+      onDelete(payload.old as { id: string });
+    }
+  });
+
   useEffect(() => {
     if (!client || !filter) return;
 
@@ -72,15 +84,7 @@ export function useRealtimeTable<TRow>({
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table, filter },
-          payload => {
-            if (payload.eventType === 'INSERT') {
-              onInsert(payload.new as TRow);
-            } else if (payload.eventType === 'UPDATE') {
-              onUpdate(payload.new as TRow);
-            } else if (payload.eventType === 'DELETE') {
-              onDelete(payload.old as { id: string });
-            }
-          },
+          payload => handleChange(payload),
         );
       channel.subscribe();
     } catch (err) {
@@ -96,8 +100,5 @@ export function useRealtimeTable<TRow>({
         console.warn(`useRealtimeTable: falha ao remover canal de "${table}"`, err);
       }
     };
-    // onInsert/onUpdate/onDelete não entram nas deps de propósito: os hooks
-    // chamadores passam closures novas a cada render, e reassinar o canal a
-    // cada render derrubaria/recriaria a conexão Realtime sem necessidade.
   }, [client, table, filter]);
 }

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useEffectEvent, useState } from 'react';
 import { Loader2, Sparkles, Search, MapPin, Tag, RefreshCw } from 'lucide-react';
 import { BaseModal } from './BaseModal';
 import type { PriceQuote, PurchaseItem } from '../../types/database.types';
@@ -42,31 +42,6 @@ export const PriceResearchModal: React.FC<Props> = ({
   const [modelHint, setModelHint] = useState('');
   const [selectedDestination, setSelectedDestination] = useState(destination);
 
-  // Sync initial state when item opens
-  useEffect(() => {
-    if (!isOpen || !item) return;
-
-    setProductName(item.product_name || '');
-    setBrand(item.brand || '');
-    setModelHint(item.notes || '');
-    setSelectedDestination(
-      destination.includes('Miami')
-        ? DESTINATION_OPTIONS[1].value
-        : DESTINATION_OPTIONS[0].value
-    );
-    setAccepted(new Set());
-    setCandidates([]);
-    setError('');
-
-    // Trigger initial search
-    executeSearch({
-      productName: item.product_name || '',
-      brand: item.brand || '',
-      modelHint: item.notes || '',
-      dest: destination.includes('Miami') ? DESTINATION_OPTIONS[1].value : DESTINATION_OPTIONS[0].value,
-      itemId: item.id,
-    });
-  }, [isOpen, item, destination]);
 
   const executeSearch = (params?: {
     productName?: string;
@@ -98,6 +73,38 @@ export const PriceResearchModal: React.FC<Props> = ({
       else setCandidates(result.candidates);
     });
   };
+
+  // Ao abrir (ou trocar o item), reinicia o estado e dispara a primeira busca.
+  // Evento de efeito: usa o executeSearch mais recente sem reabrir a busca
+  // a cada render (#126).
+  const startSearchOnOpen = useEffectEvent(() => {
+    if (!item) return;
+
+    setProductName(item.product_name || '');
+    setBrand(item.brand || '');
+    setModelHint(item.notes || '');
+    setSelectedDestination(
+      destination.includes('Miami')
+        ? DESTINATION_OPTIONS[1].value
+        : DESTINATION_OPTIONS[0].value
+    );
+    setAccepted(new Set());
+    setCandidates([]);
+    setError('');
+
+    // Trigger initial search
+    executeSearch({
+      productName: item.product_name || '',
+      brand: item.brand || '',
+      modelHint: item.notes || '',
+      dest: destination.includes('Miami') ? DESTINATION_OPTIONS[1].value : DESTINATION_OPTIONS[0].value,
+      itemId: item.id,
+    });
+  });
+
+  useEffect(() => {
+    if (isOpen) startSearchOnOpen();
+  }, [isOpen, item, destination]);
 
   const handleAddModifier = (text: string) => {
     if (!productName.includes(text)) {

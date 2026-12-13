@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { monthsToRender } from './MonthCalendar';
+import { monthsToRender } from './monthCalendarMonths';
 
 describe('monthsToRender (#33 — viagem que cruza o mês)', () => {
   it('viagem 28/12–05/01 rende dezembro e janeiro, nessa ordem', () => {

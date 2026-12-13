@@ -1,16 +1,8 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
-
-export type ThemeMode = 'light' | 'dark';
+import React, { useEffect, useState } from 'react';
+import { ThemeContext } from './useTheme';
+import type { ThemeMode } from './useTheme';
 
 const THEME_STORAGE_KEY = 'ANTIGRAVITY_TRAVEL_PLATFORM_V1_theme';
-
-interface ThemeContextType {
-  theme: ThemeMode;
-  toggleTheme: () => void;
-  setTheme: (theme: ThemeMode) => void;
-}
-
-const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
 function getInitialTheme(): ThemeMode {
   // public/theme-init.js (loaded by index.html) already stamps documentElement.dataset.theme before paint
@@ -37,9 +29,3 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     </ThemeContext.Provider>
   );
 };
-
-export function useTheme(): ThemeContextType {
-  const ctx = useContext(ThemeContext);
-  if (!ctx) throw new Error('useTheme must be used within a ThemeProvider');
-  return ctx;
-}
