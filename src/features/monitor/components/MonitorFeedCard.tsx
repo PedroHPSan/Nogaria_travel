@@ -1,10 +1,11 @@
 import React from 'react';
 import { ArrowDownLeft, ArrowUpRight, ScrollText } from 'lucide-react';
 import type { MonitorFeedMessage, MonitorParticipant } from '../../../services/monitor/types';
-import { messageKindLabel } from '../../../services/monitor/monitorMessages';
+import { deliveryModeLabel, messageKindLabel } from '../../../services/monitor/monitorMessages';
 import { personLabel } from '../../../services/monitor/monitorPeople';
 import { formatDateTime } from '../monitorFormat';
 import { MonitorCard } from './MonitorCard';
+import { deliveryModeTone } from './deliveryModeTone';
 
 interface MonitorFeedCardProps {
   feed: MonitorFeedMessage[];
@@ -16,6 +17,7 @@ const FeedRow: React.FC<{ message: MonitorFeedMessage; who: string; timeZone: st
   const inbound = message.direction === 'inbound';
   const failed = message.deliveryStatus === 'failed' || message.kind === 'error';
   const Arrow = inbound ? ArrowDownLeft : ArrowUpRight;
+  const mode = deliveryModeLabel(message.deliveryMode);
   return (
     <li className={`p-2.5 rounded-lg border space-y-1 ${failed ? 'border-danger-500/40 bg-danger-500/5' : 'border-ink-800 bg-ink-900/60'}`}>
       <div className="flex items-center justify-between text-[11px]">
@@ -23,6 +25,14 @@ const FeedRow: React.FC<{ message: MonitorFeedMessage; who: string; timeZone: st
           <Arrow className={`w-3 h-3 ${inbound ? 'text-info-400' : 'text-success-400'}`} />
           {inbound ? who : `Bot → ${who}`}
           <span className="text-ink-500 font-normal">· {messageKindLabel(message.kind)}</span>
+          {mode && (
+            <span
+              className={`px-1.5 rounded-full border font-normal ${deliveryModeTone(message.deliveryMode)}`}
+              title={message.templateErrorCode ? `O modelo falhou (código ${message.templateErrorCode})` : undefined}
+            >
+              {mode}
+            </span>
+          )}
         </span>
         <span className="text-ink-500">{formatDateTime(message.createdAt, timeZone)}</span>
       </div>

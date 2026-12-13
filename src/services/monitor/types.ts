@@ -16,6 +16,14 @@ export interface MonitorMessage {
   deliveryStatus: string | null;
   /** `payload->>error` (linhas `kind = 'error'`) ou, na falha de entrega, o motivo da Meta (`payload.meta_errors`). */
   error: string | null;
+  /**
+   * `payload->>delivery_mode`, gravado por sendProactive desde o #162: 'text' (janela de 24 h aberta),
+   * 'template' (modelo aprovado), 'text_outside_window' (modelo falhou e foi texto livre fora da janela)
+   * ou 'held_only' (só guardado para o próximo "oi"). null nas mensagens de chat e nas anteriores ao #162.
+   */
+  deliveryMode: string | null;
+  /** `payload->>template_error_code`: código da Meta quando o envio por modelo falhou. */
+  templateErrorCode: string | null;
 }
 
 /** Linha de whatsapp_messages com o corpo, para o feed. */

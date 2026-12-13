@@ -28,6 +28,10 @@ const tables: Record<string, Result> = {
     data: [{
       id: 'm1', direction: 'inbound', kind: 'chat', sender_phone: '5591999990000',
       created_at: '2026-12-13T14:00:00Z', delivery_status: null, error: null, body: 'oi',
+    }, {
+      id: 'm2', direction: 'outbound', kind: 'broadcast', sender_phone: '5591999990000',
+      created_at: '2026-12-13T13:30:00Z', delivery_status: null, error: null, body: 'Resumo do dia',
+      delivery_mode: 'template', template_error_code: null,
     }],
     error: null,
   },
@@ -63,6 +67,9 @@ describe('useMonitorData', () => {
     expect(report.ai.total.calls).toBe(1);
     expect(report.ai.byPerson[0].label).toBe('Ana Souza');
     expect(report.health.unanswered).toHaveLength(1);
+    expect(report.health.deliveryModes).toEqual([{ mode: 'template', label: 'Modelo', count: 1 }]);
+    expect(report.feed.find(m => m.id === 'm2')?.deliveryMode).toBe('template');
+    expect(report.feed.find(m => m.id === 'm1')?.deliveryMode).toBeNull();
   });
 
   it('mostra o erro com a origem da leitura', async () => {
