@@ -486,11 +486,27 @@ async function handleSuggestGapActivities(ctx: ToolContext, args: Record<string,
   const acc = accRes.data as { name?: string | null; address?: string | null } | null;
   const accLocation = acc ? [acc.name, acc.address].filter(Boolean).join(', ') : null;
   const destinationMain = (tripRes.data as { destination_main?: string | null } | null)?.destination_main ?? null;
-  const anchorLocation = bestGap.anchorLocation ?? accLocation ?? destinationMain;
+  const anchorLocation = bestGap.anchorLocation || accLocation || destinationMain?.trim() || null;
+
+  // Sem local do item, da hospedagem ou da viagem, não supomos cidade (#152):
+  // o bot pergunta onde a família vai estar em vez de sugerir em outro lugar.
+  if (!anchorLocation) {
+    return {
+      date,
+      gap: bestGap,
+      gaps: matchingGaps,
+      anchor_location: null,
+      source: 'none',
+      suggestions: [],
+      needs_location: true,
+      message:
+        'Há janela livre no roteiro, mas não sei onde vocês vão estar. Pergunte o bairro ou a cidade antes de sugerir.',
+    };
+  }
 
   const placesKey = resolvePlacesApiKey(ctx);
   if (placesKey) {
-    const searchQuery = `${categoryHint ?? 'atrações e restaurantes'}${anchorLocation ? ` near ${anchorLocation}` : ''}`.trim();
+    const searchQuery = `${categoryHint ?? 'atrações e restaurantes'} near ${anchorLocation}`;
     const suggestions = await fetchPlacesSuggestions({
       placesKey,
       mapsApiKey: ctx.googleMapsApiKey,
@@ -510,7 +526,7 @@ async function handleSuggestGapActivities(ctx: ToolContext, args: Record<string,
   }
 
   if (ctx.geminiApiKey) {
-    const webQuery = `Sugira 3 opções de ${categoryHint ?? 'atividades ou restaurantes'} perto de ${anchorLocation ?? 'Orlando'} para encaixar entre ${bestGap.start} e ${bestGap.end}.`;
+    const webQuery = `Sugira 3 opções de ${categoryHint ?? 'atividades ou restaurantes'} perto de ${anchorLocation} para encaixar entre ${bestGap.start} e ${bestGap.end}.`;
     const res = await groundedSearch({ apiKey: ctx.geminiApiKey, model: ctx.geminiModel, query: webQuery });
     ctx.onExtraUsage?.({ tokensIn: res.usage.tokensIn, tokensOut: res.usage.tokensOut, model: ctx.geminiModel });
     return {

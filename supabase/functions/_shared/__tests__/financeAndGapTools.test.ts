@@ -380,6 +380,90 @@ describe('computeScheduleGaps & suggest_gap_activities (#29)', () => {
   });
 });
 
+describe('suggest_gap_activities sem local conhecido (#152)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function madridSeed(destination: string | null): Record<string, Record<string, unknown>[]> {
+    const seed = makeSeed();
+    seed.trips = [{ id: 'trip1', destination_main: destination, start_date: '2026-12-11', end_date: '2026-12-31' }];
+    seed.accommodations = [];
+    seed.itinerary_items = [
+      {
+        id: 'm1',
+        trip_id: 'trip1',
+        title: 'Café da manhã',
+        date: '2026-12-14',
+        time_start: '09:00:00',
+        time_end: '10:00:00',
+        location: null,
+        park: null,
+        city: null,
+      },
+    ];
+    return seed;
+  }
+
+  function geminiResponse(): Response {
+    return new Response(
+      JSON.stringify({
+        candidates: [{ content: { parts: [{ text: 'Sugestão: Museu do Prado.' }] }, groundingMetadata: {} }],
+        usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  }
+
+  it('usa a cidade da viagem na busca web quando o item não tem local, nunca Orlando', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(geminiResponse());
+    vi.stubGlobal('fetch', fetchMock);
+
+    const supabase = createTestSupabase(madridSeed('Madri'));
+    const executor = createToolExecutor(
+      makeCtx(supabase, 'web:user-1', { todayIso: '2026-12-14', geminiApiKey: 'test-gemini-key' }),
+    );
+
+    const res = (await executor('suggest_gap_activities', { date: '2026-12-14' })) as {
+      source: string;
+      anchor_location: string | null;
+    };
+
+    expect(res.source).toBe('web_search');
+    expect(res.anchor_location).toBe('Madri');
+    const body = String(fetchMock.mock.calls[0]?.[1]?.body ?? '');
+    expect(body).toContain('Madri');
+    expect(body).not.toContain('Orlando');
+  });
+
+  it('pede a localização em vez de buscar quando não há local do item, hospedagem nem destino', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const supabase = createTestSupabase(madridSeed(null));
+    const executor = createToolExecutor(
+      makeCtx(supabase, 'web:user-1', {
+        todayIso: '2026-12-14',
+        geminiApiKey: 'test-gemini-key',
+        googleMapsApiKey: 'test-maps-key',
+      }),
+    );
+
+    const res = (await executor('suggest_gap_activities', { date: '2026-12-14' })) as {
+      source: string;
+      needs_location: boolean;
+      anchor_location: string | null;
+      suggestions: unknown[];
+    };
+
+    expect(res.source).toBe('none');
+    expect(res.needs_location).toBe(true);
+    expect(res.anchor_location).toBeNull();
+    expect(res.suggestions).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
 describe('add_itinerary_item (#29)', () => {
   it('executa confirmação em duas fases: preview com aviso de conflito e commit com defaults', async () => {
     const seed = makeSeed();
