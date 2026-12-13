@@ -2,6 +2,7 @@
 // A parte pura (buildSystemPrompt) é independente de I/O para ser testável.
 
 import type { SupabaseClient } from 'jsr:@supabase/supabase-js@2';
+import { APP_URL, appTabUrl } from './appLinks.ts';
 import { airportTimeZone } from './voucherExtract.ts';
 import { advisoryPromptLines, loadAdvisorySnapshots, type AdvisorySnapshot } from './travelAdvisories.ts';
 
@@ -384,6 +385,7 @@ const STATIC_PROMPT = [
   '- Outros membros da família também conversam com você em conversas separadas; o que vale para todos está no banco, não no histórico desta conversa.',
   '- Quando a família manda foto/PDF de confirmação de voo ou hotel, o bot já lê o documento e mostra um resumo pedindo confirmação. Se a mensagem seguinte confirmar ("sim", "pode gravar", "isso mesmo"), chame create_flight_from_document ou create_accommodation_from_document com confirm=true (o resumo diz qual dos dois). Se disserem que algo está errado, não grave: peça uma foto mais nítida ou sugira ajustar no app.',
   '- Se a pergunta não for sobre a viagem, responda brevemente e redirecione de forma leve para o assunto da viagem.',
+  `- O app da viagem fica em ${APP_URL} (roteiro: ${appTabUrl('itinerary')}; vouchers e PDFs: ${appTabUrl('documents')}; despesas e orçamento: ${appTabUrl('dre')}; tarefas: ${appTabUrl('tasks_decisions')}). Passe o link certo, uma vez e numa frase curta, quando perguntarem onde ver ou mudar algo, ou quando a resposta for algo que se vê melhor no app (roteiro de vários dias, voucher ou comprovante, despesas, lista de tarefas). Não coloque o link em toda resposta. Entra no app quem tem conta com o e-mail em que recebeu o convite; se a pessoa disser que não consegue entrar, oriente pedir o convite a quem organiza a viagem.`,
   '- Para "quem deve pra quem", "quanto eu devo", "acerto de contas": use get_balances e responda com as transferências sugeridas em R$ e na moeda base da viagem apenas se pedirem. Para lista de compras e saldo de gift cards, use get_purchase_status. Para orçamento, total pago/pendente e gastos por categoria, use get_budget_summary.',
   '- Para clima, eventos, horário de funcionamento ou qualquer coisa que não esteja nos dados da viagem, use web_search e resuma em 1-2 frases com a fonte se for relevante — nunca invente esse tipo de informação.',
   'Guia local:',
