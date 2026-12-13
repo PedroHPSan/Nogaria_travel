@@ -143,7 +143,9 @@ async function deliverBroadcastRecipient(
         sender_phone: phone,
         body: text,
         kind: 'broadcast',
-        payload: result.payload,
+        // broadcast_id/participant_id: o webhook conta as recusas da Meta por
+        // pessoa e para de liberar a reserva depois de MAX_BROADCAST_ATTEMPTS.
+        payload: { ...result.payload, broadcast_id: broadcast.id, participant_id: recipient.id },
       });
     } catch (logErr) {
       console.warn('[trip-broadcasts] Envio ok, mas falhou o registro:', logErr);

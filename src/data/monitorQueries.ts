@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { safeTimeZone } from '../services/monitor/monitorTime';
+import { describeMetaError } from '../services/monitor/metaErrors';
 import type {
   MessageQuota,
   MonitorAiLog,
@@ -35,7 +36,8 @@ export const MONITOR_FEED_LIMIT = 30;
 export const MONITOR_BROADCAST_LIMIT = 20;
 
 const MESSAGE_COLUMNS =
-  'id, direction, kind, sender_phone, created_at, delivery_status:payload->>delivery_status, error:payload->>error';
+  'id, direction, kind, sender_phone, created_at, delivery_status:payload->>delivery_status, error:payload->>error, ' +
+  'meta_error_code:payload->meta_errors->0->>code, meta_error_title:payload->meta_errors->0->>title';
 
 const messageSchema = z.object({
   id: z.string(),
@@ -45,6 +47,8 @@ const messageSchema = z.object({
   created_at: z.string(),
   delivery_status: z.string().nullable(),
   error: z.string().nullable(),
+  meta_error_code: z.string().nullable().optional(),
+  meta_error_title: z.string().nullable().optional(),
 });
 
 const feedSchema = messageSchema.extend({ body: z.string() });
@@ -106,7 +110,8 @@ const toMessage = (r: z.infer<typeof messageSchema>): MonitorMessage => ({
   senderPhone: r.sender_phone,
   createdAt: r.created_at,
   deliveryStatus: r.delivery_status,
-  error: r.error,
+  // Recusa assíncrona da Meta: mostra o código e o motivo, não só "Falha na entrega".
+  error: r.error ?? describeMetaError(r.meta_error_code, r.meta_error_title),
 });
 
 const toFeed = (r: z.infer<typeof feedSchema>): MonitorFeedMessage => ({ ...toMessage(r), body: r.body });

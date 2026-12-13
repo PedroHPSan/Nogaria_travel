@@ -48,6 +48,10 @@ export interface ActivityMessage {
   kind: string;
   senderKey: string;
   deliveryFailed: boolean;
+  /** Código da recusa da Meta (`payload.meta_errors[0].code`); null sem recusa ou sem código. */
+  failureCode: number | null;
+  /** Resposta de chat que só avisou que o limite de IA foi atingido (`payload.ai_budget`). */
+  aiLimit: boolean;
 }
 
 export interface ActivityAiCall {

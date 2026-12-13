@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { describeMetaError } from '../metaErrors';
 import { dedupeViews, summarizeUsage } from './appUsage';
 import { classifyInbound, summarizeBot } from './botSuccess';
 import { classifyItem, summarizeItinerary } from './itineraryAdherence';
@@ -11,7 +12,7 @@ const TZ = 'Europe/Madrid';
 const at = (minutesAgo: number) => new Date(NOW.getTime() - minutesAgo * 60_000).toISOString();
 
 function msg(partial: Partial<ActivityMessage>): ActivityMessage {
-  return { createdAt: at(60), direction: 'inbound', kind: 'chat', senderKey: 'p1', deliveryFailed: false, ...partial };
+  return { createdAt: at(60), direction: 'inbound', kind: 'chat', senderKey: 'p1', deliveryFailed: false, failureCode: null, aiLimit: false, ...partial };
 }
 
 function item(partial: Partial<ActivityItineraryItem>): ActivityItineraryItem {
@@ -63,6 +64,16 @@ describe('classifyInbound', () => {
     ]);
   });
 
+  it('aviso de limite da IA não conta como resposta', () => {
+    const out = classifyInbound([msg({}), msg({ direction: 'outbound', createdAt: at(59), aiLimit: true })], NOW);
+    expect(out[0].outcome).toBe('ai_limit');
+    const answeredLater = classifyInbound(
+      [msg({}), msg({ direction: 'outbound', createdAt: at(59), aiLimit: true }), msg({ direction: 'outbound', createdAt: at(58) })],
+      NOW,
+    );
+    expect(answeredLater[0].outcome).toBe('answered');
+  });
+
   it('resposta para outra pessoa não conta', () => {
     const out = classifyInbound([msg({}), msg({ senderKey: 'p2', direction: 'outbound', createdAt: at(59) })], NOW);
     expect(out[0].outcome).toBe('unanswered');
@@ -86,7 +97,29 @@ describe('summarizeBot', () => {
     expect(summary.successRate).toBe(0.5);
     expect(summary.counts.pending).toBe(1);
     expect(summary.activePeople).toBe(3);
-    expect(summary.proactive).toEqual([{ kind: 'digest', sent: 2, failed: 1 }]);
+    expect(summary.proactive).toEqual([{ kind: 'digest', sent: 2, failed: 1, failureReasons: [{ code: null, count: 1 }] }]);
+  });
+
+  it('limite da IA entra na taxa como falha e as recusas da Meta saem agrupadas por código', () => {
+    const summary = summarizeBot(
+      [
+        msg({}),
+        msg({ direction: 'outbound', createdAt: at(59) }),
+        msg({ senderKey: 'p2' }),
+        msg({ senderKey: 'p2', direction: 'outbound', createdAt: at(59), aiLimit: true }),
+        msg({ direction: 'outbound', kind: 'broadcast', createdAt: at(300), deliveryFailed: true, failureCode: 131026 }),
+        msg({ direction: 'outbound', kind: 'broadcast', createdAt: at(285), deliveryFailed: true, failureCode: 131026 }),
+        msg({ direction: 'outbound', kind: 'broadcast', createdAt: at(270), deliveryFailed: true, failureCode: 132015 }),
+        msg({ direction: 'outbound', kind: 'broadcast', createdAt: at(255) }),
+      ],
+      NOW,
+      TZ,
+    );
+    expect(summary.counts.ai_limit).toBe(1);
+    expect(summary.successRate).toBe(0.5);
+    expect(summary.proactive).toEqual([
+      { kind: 'broadcast', sent: 4, failed: 3, failureReasons: [{ code: 131026, count: 2 }, { code: 132015, count: 1 }] },
+    ]);
   });
 
   it('sem mensagens a taxa é nula, não zero', () => {
@@ -179,5 +212,15 @@ describe('IA e viagem padrão', () => {
     );
     expect(report.timeZone).toBe('America/Sao_Paulo');
     expect(report.names.p1).toBe('Bia');
+  });
+});
+
+describe('describeMetaError', () => {
+  it('traduz códigos conhecidos e cai no título da Meta para os outros', () => {
+    expect(describeMetaError(131026)).toMatch(/^Meta 131026: número não recebeu/);
+    expect(describeMetaError('132015')).toBe('Meta 132015: template pausado pela Meta');
+    expect(describeMetaError(999999, 'Unknown thing')).toBe('Meta 999999: Unknown thing');
+    expect(describeMetaError(null, 'Só título')).toBe('Meta: Só título');
+    expect(describeMetaError(null)).toBeNull();
   });
 });

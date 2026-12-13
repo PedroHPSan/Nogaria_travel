@@ -236,8 +236,36 @@ function shouldHoldAfterFailure(payload: Record<string, unknown>, ev: IncomingSt
   );
 }
 
+/**
+ * Tentativas de um aviso programado (broadcast) por pessoa. Com a recusa
+ * assíncrona da Meta liberando a reserva sem teto, o mesmo aviso saía a cada
+ * 15 min por 6h (24 recusas do "Hoje é Cartagena" em 13/12). Agora: uma nova
+ * tentativa e, se a Meta recusar de novo, a reserva fica e o motivo aparece
+ * no Monitor.
+ */
+export const MAX_BROADCAST_ATTEMPTS = 2;
+
+async function countBroadcastFailures(
+  supabase: SupabaseClient,
+  payload: Record<string, unknown>,
+): Promise<number | null> {
+  const broadcastId = payload.broadcast_id;
+  const participantId = payload.participant_id;
+  if (typeof broadcastId !== 'string' || typeof participantId !== 'string') return null;
+  const { count, error } = await supabase
+    .from('whatsapp_messages')
+    .select('id', { count: 'exact', head: true })
+    .contains('payload', { broadcast_id: broadcastId, participant_id: participantId, delivery_status: 'failed' });
+  if (error) {
+    console.warn(`[whatsapp-webhook] Falha ao contar tentativas do broadcast ${broadcastId}:`, error.message);
+    return null;
+  }
+  return count ?? 0;
+}
+
 async function recordDeliveryFailure(supabase: SupabaseClient, ev: IncomingStatusEvent): Promise<void> {
-  let heldForRelease = false;
+  // 'release' = libera a reserva para nova tentativa; 'keep' = a reserva fica.
+  let decision: 'release' | 'keep' = 'release';
   const { data: row, error: lookupErr } = await supabase
     .from('whatsapp_messages')
     .select('id, payload')
@@ -266,16 +294,22 @@ async function recordDeliveryFailure(supabase: SupabaseClient, ev: IncomingStatu
     if (updateErr) {
       console.warn(`[whatsapp-webhook] Falha ao atualizar payload de ${ev.waMessageId}:`, updateErr.message);
     }
-    heldForRelease = hold && !updateErr;
+    if (hold && !updateErr) {
+      // Janela de 24h fechada e o texto ficou retido: ele sai quando a pessoa
+      // escrever, então a reserva fica.
+      decision = 'keep';
+    } else {
+      // Já conta esta falha (o update acima veio antes). Sem broadcast_id
+      // (mensagem antiga ou que não é aviso programado) não há como contar:
+      // a reserva fica, para não voltar a reenviar sem teto.
+      const failures = updateErr ? null : await countBroadcastFailures(supabase, existing);
+      decision = failures !== null && failures < MAX_BROADCAST_ATTEMPTS ? 'release' : 'keep';
+    }
   }
+  // Sem linha (o status chegou antes do insert): libera como antes, para não
+  // perder a mensagem — o reenvio checa a janela e pode ir por template.
   console.error(`[whatsapp-webhook] Falha assíncrona na entrega de ${ev.waMessageId}:`, ev.errors);
-
-  // Janela de 24h fechada e o texto ficou retido: ele sai quando a pessoa
-  // escrever, então a reserva fica — liberá-la fazia o trip-broadcasts reenviar
-  // a mesma mensagem a cada 15 min por 6h. Se não deu para reter (o status
-  // chegou antes do insert da linha, ou a leitura falhou), libera como antes:
-  // o reenvio agora checa a janela e vai por template, sem repetir a recusa.
-  if (heldForRelease) return;
+  if (decision === 'keep') return;
 
   const { error: delErr } = await supabase
     .from('trip_broadcast_deliveries')

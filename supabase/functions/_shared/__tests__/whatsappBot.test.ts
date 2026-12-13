@@ -1921,10 +1921,12 @@ describe('rastreamento de falhas de entrega (statuses[])', () => {
     expect(supabase.tables.trip_broadcast_deliveries).toEqual([]);
   });
 
-  it('outra falha (não 131047) segue liberando a reserva do broadcast para nova tentativa', async () => {
+  it('primeira recusa (não 131047) de um aviso programado libera a reserva para UMA nova tentativa', async () => {
     const supabase = createWebhookTestSupabase({
       seed: {
-        whatsapp_messages: [{ id: 'msg-1', wa_message_id: 'wamid.failed.2', payload: {} }],
+        whatsapp_messages: [
+          { id: 'msg-1', wa_message_id: 'wamid.failed.2', payload: { delivery_mode: 'template', broadcast_id: 'b1', participant_id: 'p1' } },
+        ],
         trip_broadcast_deliveries: [
           { id: 'del-1', wa_message_id: 'wamid.failed.2', participant_id: 'p1' },
           { id: 'del-2', wa_message_id: 'wamid.ok.2', participant_id: 'p2' },
@@ -1933,12 +1935,48 @@ describe('rastreamento de falhas de entrega (statuses[])', () => {
     });
 
     await processDeliveryStatuses(supabase, [
-      { waMessageId: 'wamid.failed.2', status: 'failed', recipientId: null, errors: [{ code: 131000 }], wabaId: null },
+      { waMessageId: 'wamid.failed.2', status: 'failed', recipientId: null, errors: [{ code: 131026 }], wabaId: null },
     ]);
 
+    expect(supabase.tables.whatsapp_messages[0].payload).toMatchObject({ delivery_status: 'failed', meta_errors: [{ code: 131026 }] });
     expect(supabase.tables.whatsapp_messages[0].payload.held).toBeUndefined();
     expect(supabase.tables.trip_broadcast_deliveries).toEqual([
       { id: 'del-2', wa_message_id: 'wamid.ok.2', participant_id: 'p2' },
     ]);
+  });
+
+  it('segunda recusa do mesmo aviso para a mesma pessoa mantém a reserva — antes reenviava a cada 15 min por 6h', async () => {
+    const supabase = createWebhookTestSupabase({
+      seed: {
+        whatsapp_messages: [
+          { id: 'msg-0', wa_message_id: 'wamid.first', payload: { broadcast_id: 'b1', participant_id: 'p1', delivery_status: 'failed' } },
+          { id: 'msg-other', wa_message_id: 'wamid.other', payload: { broadcast_id: 'b1', participant_id: 'p2', delivery_status: 'failed' } },
+          { id: 'msg-1', wa_message_id: 'wamid.second', payload: { delivery_mode: 'template', broadcast_id: 'b1', participant_id: 'p1' } },
+        ],
+        trip_broadcast_deliveries: [{ id: 'del-1', wa_message_id: 'wamid.second', participant_id: 'p1' }],
+      },
+    });
+
+    await processDeliveryStatuses(supabase, [
+      { waMessageId: 'wamid.second', status: 'failed', recipientId: null, errors: [{ code: 131026 }], wabaId: null },
+    ]);
+
+    expect(supabase.tables.whatsapp_messages[2].payload.delivery_status).toBe('failed');
+    expect(supabase.tables.trip_broadcast_deliveries).toHaveLength(1);
+  });
+
+  it('recusa de mensagem sem broadcast_id (antiga ou não programada) não libera a reserva', async () => {
+    const supabase = createWebhookTestSupabase({
+      seed: {
+        whatsapp_messages: [{ id: 'msg-1', wa_message_id: 'wamid.legacy', payload: {} }],
+        trip_broadcast_deliveries: [{ id: 'del-1', wa_message_id: 'wamid.legacy', participant_id: 'p1' }],
+      },
+    });
+
+    await processDeliveryStatuses(supabase, [
+      { waMessageId: 'wamid.legacy', status: 'failed', recipientId: null, errors: [{ code: 131000 }], wabaId: null },
+    ]);
+
+    expect(supabase.tables.trip_broadcast_deliveries).toHaveLength(1);
   });
 });

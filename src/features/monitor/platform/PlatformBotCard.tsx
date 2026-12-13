@@ -1,5 +1,6 @@
 import React from 'react';
 import { MessageCircle } from 'lucide-react';
+import { describeMetaError } from '../../../services/monitor/metaErrors';
 import { messageKindLabel } from '../../../services/monitor/monitorMessages';
 import type { BotSuccessSummary } from '../../../services/monitor/platform/botSuccess';
 import { MonitorCard } from '../components/MonitorCard';
@@ -16,7 +17,7 @@ interface PlatformBotCardProps {
 /** Taxa de sucesso do bot: perguntas respondidas, falhas e rotinas proativas. */
 export const PlatformBotCard: React.FC<PlatformBotCardProps> = ({ bot, names, timeZone }) => {
   const { counts } = bot;
-  const failures = counts.error + counts.delivery_failed + counts.unanswered;
+  const failures = counts.error + counts.delivery_failed + counts.ai_limit + counts.unanswered;
   return (
     <MonitorCard
       title="Bot do WhatsApp"
@@ -33,6 +34,7 @@ export const PlatformBotCard: React.FC<PlatformBotCardProps> = ({ bot, names, ti
         <li>Erro do bot: <span className="font-mono text-danger-400">{formatInt(counts.error)}</span></li>
         <li>Falha de entrega: <span className="font-mono text-danger-400">{formatInt(counts.delivery_failed)}</span></li>
         <li>Sem resposta: <span className="font-mono text-warning-400">{formatInt(counts.unanswered)}</span></li>
+        <li>Limite da IA atingido: <span className="font-mono text-danger-400">{formatInt(counts.ai_limit)}</span></li>
       </ul>
       {bot.byPerson.length > 0 && (
         <table className="w-full text-[11px]">
@@ -62,12 +64,20 @@ export const PlatformBotCard: React.FC<PlatformBotCardProps> = ({ bot, names, ti
           <p className="text-ink-500">Nenhum envio automático no período.</p>
         ) : (
           bot.proactive.map(p => (
-            <div key={p.kind} className="flex justify-between">
-              <span>{messageKindLabel(p.kind)}</span>
-              <span className="font-mono">
-                {formatInt(p.sent)} enviados
-                {p.failed > 0 && <span className="text-danger-400"> · {formatInt(p.failed)} falharam</span>}
-              </span>
+            <div key={p.kind}>
+              <div className="flex justify-between">
+                <span>{messageKindLabel(p.kind)}</span>
+                <span className="font-mono">
+                  {formatInt(p.sent)} enviados
+                  {p.failed > 0 && <span className="text-danger-400"> · {formatInt(p.failed)} falharam</span>}
+                </span>
+              </div>
+              {p.failureReasons.map(r => (
+                <div key={r.code ?? 'sem-codigo'} className="flex justify-between pl-3 text-ink-500">
+                  <span>{describeMetaError(r.code) ?? 'Recusa sem código (anterior a esta versão)'}</span>
+                  <span className="font-mono">{formatInt(r.count)}×</span>
+                </div>
+              ))}
             </div>
           ))
         )}

@@ -8,10 +8,11 @@ const MINUTE_MS = 60 * 1000;
  * - answered: saiu resposta de chat para a mesma pessoa na janela e a Meta não devolveu falha;
  * - error: o bot gravou erro (kind = 'error') para a pessoa na janela e não respondeu;
  * - delivery_failed: o bot respondeu, mas a Meta devolveu falha de entrega;
+ * - ai_limit: a única resposta foi o aviso de limite de IA atingido (não respondeu a pergunta);
  * - unanswered: nada saiu para a pessoa na janela;
  * - pending: ainda dentro da carência — fica fora da taxa.
  */
-export type InboundOutcome = 'answered' | 'error' | 'delivery_failed' | 'unanswered' | 'pending';
+export type InboundOutcome = 'answered' | 'error' | 'delivery_failed' | 'ai_limit' | 'unanswered' | 'pending';
 
 export interface BotSuccessOptions {
   graceMinutes: number;
@@ -63,7 +64,8 @@ export function classifyInbound(
       });
       const chats = inWindow.filter(o => o.kind === 'chat');
       let outcome: InboundOutcome = 'unanswered';
-      if (chats.some(o => !o.deliveryFailed)) outcome = 'answered';
+      if (chats.some(o => !o.deliveryFailed && !o.aiLimit)) outcome = 'answered';
+      else if (chats.some(o => o.aiLimit)) outcome = 'ai_limit';
       else if (inWindow.some(o => o.kind === 'error')) outcome = 'error';
       else if (chats.length > 0) outcome = 'delivery_failed';
       return { createdAt: m.createdAt, senderKey: m.senderKey, outcome };
@@ -84,15 +86,23 @@ export interface DayBotStats {
   answered: number;
 }
 
+export interface FailureReason {
+  /** Código da Meta; null quando a falha veio sem código. */
+  code: number | null;
+  count: number;
+}
+
 export interface ProactiveStats {
   kind: string;
   sent: number;
   failed: number;
+  /** Motivos das recusas, do mais frequente ao menos. */
+  failureReasons: FailureReason[];
 }
 
 export interface BotSuccessSummary {
   counts: Record<InboundOutcome, number>;
-  /** answered / (answered + error + delivery_failed + unanswered); null sem base. */
+  /** answered / (answered + error + delivery_failed + ai_limit + unanswered); null sem base. */
   successRate: number | null;
   /** Pessoas distintas que escreveram ao bot no período. */
   activePeople: number;
@@ -101,11 +111,19 @@ export interface BotSuccessSummary {
   proactive: ProactiveStats[];
 }
 
+function groupFailureReasons(failed: ActivityMessage[]): FailureReason[] {
+  const byCode = new Map<number | null, number>();
+  for (const m of failed) byCode.set(m.failureCode, (byCode.get(m.failureCode) ?? 0) + 1);
+  return [...byCode.entries()]
+    .map(([code, count]) => ({ code, count }))
+    .sort((a, b) => b.count - a.count || (a.code ?? 0) - (b.code ?? 0));
+}
+
 export const rate = (part: number, total: number): number | null => (total > 0 ? part / total : null);
 
 export function summarizeBot(messages: ActivityMessage[], now: Date, timeZone: string): BotSuccessSummary {
   const classified = classifyInbound(messages, now);
-  const counts: Record<InboundOutcome, number> = { answered: 0, error: 0, delivery_failed: 0, unanswered: 0, pending: 0 };
+  const counts: Record<InboundOutcome, number> = { answered: 0, error: 0, delivery_failed: 0, ai_limit: 0, unanswered: 0, pending: 0 };
   const people = new Map<string, PersonBotStats>();
   const days = new Map<string, DayBotStats>();
 
@@ -125,10 +143,11 @@ export function summarizeBot(messages: ActivityMessage[], now: Date, timeZone: s
     days.set(key, day);
   }
 
-  const decided = counts.answered + counts.error + counts.delivery_failed + counts.unanswered;
+  const decided = counts.answered + counts.error + counts.delivery_failed + counts.ai_limit + counts.unanswered;
   const proactive = PROACTIVE_KINDS.map(kind => {
     const sent = messages.filter(m => m.direction === 'outbound' && m.kind === kind);
-    return { kind, sent: sent.length, failed: sent.filter(m => m.deliveryFailed).length };
+    const failed = sent.filter(m => m.deliveryFailed);
+    return { kind, sent: sent.length, failed: failed.length, failureReasons: groupFailureReasons(failed) };
   }).filter(p => p.sent > 0);
 
   return {
