@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useEffectEvent, useRef } from 'react';
 import { BaseModal } from './BaseModal';
 import type { Currency, Expense, Participant } from '../../types/database.types';
 import { todayLocalIso } from '../../services/dateUtils';
@@ -61,10 +61,16 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
   const [date, setDate] = useState('');
   const [status, setStatus] = useState<Expense['status']>('paid');
   const lookupSeqRef = useRef(0);
+  // true enquanto a taxa do formulário é a cotação padrão (não digitada nem
+  // histórica): só nesse caso uma cotação ao vivo que chega depois pode substituí-la.
+  const rateIsDefaultRef = useRef(true);
 
-  useEffect(() => {
-    if (!isOpen) return;
+  // Reinicia o formulário só ao abrir ou trocar a despesa editada. Antes rodava
+  // também quando a cotação ou os participantes mudavam, apagando o que o
+  // usuário já tinha digitado (#126).
+  const resetForm = useEffectEvent(() => {
     setRateLookupNote(null);
+    rateIsDefaultRef.current = !initialData?.exchange_rate;
     if (initialData) {
       const curr = initialData.currency || defaultCurrency;
       const fallbackRate = curr === 'EUR' ? eurExchangeRate : curr === 'BRL' ? 1 : defaultExchangeRate;
@@ -89,7 +95,22 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
       setDate(todayLocalIso());
       setStatus('paid');
     }
-  }, [initialData, isOpen, participants, defaultExchangeRate, eurExchangeRate, defaultCurrency]);
+  });
+
+  useEffect(() => {
+    if (isOpen) resetForm();
+  }, [isOpen, initialData]);
+
+  // Cotação ao vivo (PTAX) que chega depois de abrir o modal: atualiza a taxa
+  // se o usuário ainda não a digitou nem buscou a do dia da compra.
+  const syncDefaultRate = useEffectEvent(() => {
+    if (!rateIsDefaultRef.current) return;
+    setExchangeRate(currency === 'EUR' ? eurExchangeRate : currency === 'BRL' ? 1 : defaultExchangeRate);
+  });
+
+  useEffect(() => {
+    if (isOpen) syncDefaultRate();
+  }, [isOpen, defaultExchangeRate, eurExchangeRate]);
 
   const resolveRateFor = async (nextCurrency: Expense['currency'], nextDate: string) => {
     if (nextCurrency === 'BRL') {
@@ -99,11 +120,13 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
     }
     const spot = nextCurrency === 'EUR' ? eurExchangeRate : defaultExchangeRate;
     setExchangeRate(spot);
+    rateIsDefaultRef.current = true;
     if (!lookupHistoricalRate || !nextDate) return;
 
     const seq = ++lookupSeqRef.current;
     const info = await lookupHistoricalRate(nextCurrency, nextDate);
     if (seq !== lookupSeqRef.current) return;
+    rateIsDefaultRef.current = false;
     setExchangeRate(info.rate);
     setRateLookupNote(`Cotação de ${nextDate}: R$ ${info.rate.toFixed(4)}`);
   };
@@ -205,6 +228,7 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
               disabled={currency === 'BRL'}
               value={exchangeRate}
               onChange={e => {
+                rateIsDefaultRef.current = false;
                 setExchangeRate(Number(e.target.value));
                 setRateLookupNote(null);
               }}

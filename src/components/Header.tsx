@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Plane, ShieldAlert, Sparkles, Plus, ChevronDown, Building2, RefreshCw, Users, LogOut, Sun, Moon, ShieldCheck, MessageCircle } from 'lucide-react';
 import { useTrip } from '../context/TripContext';
 import { useAuth } from '../context/AuthContext';
-import { useTheme } from '../context/ThemeContext';
+import { useTheme } from '../context/useTheme';
 import type { Currency } from '../types/database.types';
 import { TripModal } from './modals/TripModal';
 import { TeamModal } from './modals/TeamModal';
