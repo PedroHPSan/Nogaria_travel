@@ -2,9 +2,13 @@
 -- Primeiro super admin da plataforma (tela "Plataforma", migration
 -- 20261213213000_platform_admin_observability).
 --
--- Dá acesso de super admin ao administrador mais antigo do grupo dono da
--- viagem "Espanha e Roma — Natal 2026" (e5a0c0de-2026-4d12-9a11-0000e5a01231).
--- É o dono da conta que criou o grupo. Nenhum e-mail fica no repositório.
+-- Dá acesso de super admin à conta do Pedro na Nogaria (o login de admin dele
+-- no app). O e-mail não fica no repositório: o seed casa pelo SHA-256 do
+-- e-mail em minúsculas e exige exatamente UMA conta com esse hash — se achar
+-- zero ou mais de uma, aborta sem conceder nada.
+--
+-- Para conferir o hash de um e-mail:
+--   printf '%s' 'email@dominio' | sha256sum
 --
 -- Como aplicar: GitHub Actions → Supabase → Run workflow,
 -- seed = platform_admin, confirmar_seed = sim. Rodar de novo não duplica.
@@ -14,29 +18,27 @@
 -- =========================================================================
 do $seed$
 declare
-  c_trip constant uuid := 'e5a0c0de-2026-4d12-9a11-0000e5a01231';
-  v_tenant uuid;
+  c_email_sha256 constant text :=
+    '75a93b57cb3ac248e7deff2a2fa274a21ad1778d74cd1075af07b416f138fca6';
+  v_count integer;
   v_user uuid;
 begin
-  select t.tenant_id into v_tenant from public.trips t where t.id = c_trip;
-  if v_tenant is null then
-    raise exception 'Viagem % não encontrada — rode o seed da Espanha antes.', c_trip;
+  select count(*), min(u.id::text)::uuid into v_count, v_user
+  from auth.users u
+  where u.email is not null
+    and encode(sha256(convert_to(lower(btrim(u.email)), 'UTF8')), 'hex') = c_email_sha256;
+
+  if v_count = 0 then
+    raise exception 'Nenhuma conta com o e-mail esperado — nada foi concedido.';
   end if;
-
-  select m.user_id into v_user
-  from public.memberships m
-  where m.tenant_id = v_tenant and m.role = 'admin'
-  order by m.created_at
-  limit 1;
-
-  if v_user is null then
-    raise exception 'O grupo % não tem administrador.', v_tenant;
+  if v_count > 1 then
+    raise exception '% contas casam com o e-mail esperado — nada foi concedido.', v_count;
   end if;
 
   insert into public.platform_admins (user_id, note)
-  values (v_user, 'bootstrap: admin mais antigo do grupo da viagem Espanha e Roma')
+  values (v_user, 'bootstrap: conta do Pedro na Nogaria')
   on conflict (user_id) do nothing;
 
-  raise notice 'Super admin: usuário % (admin mais antigo do grupo %).', v_user, v_tenant;
+  raise notice 'Super admin: usuário %.', v_user;
 end
 $seed$;
