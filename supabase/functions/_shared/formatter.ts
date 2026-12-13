@@ -1,6 +1,7 @@
 // Formatação de mensagens WhatsApp para o bot de viagem.
 // Módulo puro (sem I/O, sem dependências Deno) para ser testável com vitest.
 
+import { APP_URL } from './appLinks.ts';
 import { airportTimeZone } from './voucherExtract.ts';
 
 export interface DigestItineraryItem {
@@ -246,6 +247,8 @@ export function formatDailyDigest(input: {
   lines.push(...formatDigestItemsSection(input.items, input.child, isTomorrow));
   lines.push(...formatDigestFlightsSection(flightsToShow, input.timezone));
   lines.push(...formatDigestTasksSection(input.tasksDueSoon));
+  // Rodapé com o link do app só no digest da manhã: a prévia da noite fica curta.
+  if (!isTomorrow) lines.push('', `📲 Roteiro completo, vouchers e despesas no app: ${APP_URL}`);
 
   return lines.join('\n');
 }

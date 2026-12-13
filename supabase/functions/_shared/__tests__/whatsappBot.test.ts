@@ -129,6 +129,35 @@ describe('formatDailyDigest', () => {
     expect(text).toContain('dia livre');
   });
 
+  it('termina o digest da manhã com o link do app', () => {
+    const text = formatDailyDigest({
+      tripTitle: 'Viagem',
+      dateIso: '2026-08-25',
+      items: [baseItem],
+      tasksDueSoon: [],
+      nextFlight: null,
+      child: null,
+      timezone: 'America/New_York',
+    });
+
+    expect(text.split('\n').at(-1)).toBe('📲 Roteiro completo, vouchers e despesas no app: https://nogaria-travel.vercel.app');
+  });
+
+  it('não põe o link do app na prévia da noite', () => {
+    const text = formatDailyDigest({
+      tripTitle: 'Viagem',
+      dateIso: '2026-08-26',
+      items: [baseItem],
+      tasksDueSoon: [],
+      nextFlight: null,
+      child: null,
+      timezone: 'America/New_York',
+      mode: 'tomorrow',
+    });
+
+    expect(text).not.toContain('nogaria-travel.vercel.app');
+  });
+
   it('inclui lembretes de voo e tarefas quando presentes', () => {
     const text = formatDailyDigest({
       tripTitle: 'Viagem',
@@ -271,6 +300,9 @@ describe('buildSystemPrompt', () => {
     expect(prompt).toContain('Gabi (100cm)');
     expect(prompt).toContain('Rider Switch');
     expect(prompt).toContain('Nunca invente horários');
+    expect(prompt).toContain('https://nogaria-travel.vercel.app/#itinerary');
+    expect(prompt).toContain('https://nogaria-travel.vercel.app/#documents');
+    expect(prompt).toContain('Não coloque o link em toda resposta');
   });
 });
 
