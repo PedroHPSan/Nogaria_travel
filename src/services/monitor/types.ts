@@ -14,7 +14,7 @@ export interface MonitorMessage {
   createdAt: string;
   /** `payload->>delivery_status`: hoje só 'failed' é gravado (#43). */
   deliveryStatus: string | null;
-  /** `payload->>error`: preenchido nas linhas `kind = 'error'`. */
+  /** `payload->>error` (linhas `kind = 'error'`) ou, na falha de entrega, o motivo da Meta (`payload.meta_errors`). */
   error: string | null;
 }
 

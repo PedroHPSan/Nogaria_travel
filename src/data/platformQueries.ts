@@ -65,6 +65,9 @@ const activitySchema = z.object({
       kind: z.string(),
       sender_key: z.string(),
       delivery_failed: z.boolean(),
+      // Opcionais: a versão anterior da RPC não devolve estes campos.
+      failure_code: z.coerce.number().nullable().optional(),
+      ai_limit: z.boolean().nullable().optional(),
     }),
   ),
   ai: z.array(
@@ -144,6 +147,8 @@ const toMessage = (m: z.infer<typeof activitySchema>['messages'][number]): Activ
   kind: m.kind,
   senderKey: m.sender_key,
   deliveryFailed: m.delivery_failed,
+  failureCode: m.failure_code ?? null,
+  aiLimit: m.ai_limit ?? false,
 });
 
 const toItem = (i: z.infer<typeof activitySchema>['itinerary'][number]): ActivityItineraryItem => ({
