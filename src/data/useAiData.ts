@@ -140,47 +140,11 @@ export function useAiData({ client, tenantId, recordFailure }: AiDataDeps) {
     [client, tenantId, recordFailure, setAiConfigs],
   );
 
-  const addAiLog = useCallback(
-    (data: Omit<AiUsageLog, 'id' | 'timestamp'>) => {
-      const log: AiUsageLog = {
-        ...data,
-        id: newId(),
-        timestamp: new Date().toISOString(),
-      };
-
-      setAiLogs(prev => [log, ...prev]);
-
-      if (tenantId) {
-        client
-          .from('ai_usage_logs')
-          .insert({
-            id: log.id,
-            tenant_id: tenantId,
-            timestamp: log.timestamp,
-            user_name: log.user_name,
-            function_name: log.function_name,
-            provider: log.provider,
-            model: log.model,
-            tokens_input: log.tokens_input,
-            tokens_output: log.tokens_output,
-            estimated_cost_usd: log.estimated_cost_usd,
-          })
-          .then(({ error }) => {
-            if (error) {
-              console.error(`[useAiData] Erro ao salvar log de IA: ${error.message}`);
-            }
-          });
-      }
-    },
-    [client, tenantId],
-  );
-
   return {
     aiConfigs,
     aiLogs,
     loading,
     updateAiConfig,
     addAiConfig,
-    addAiLog,
   };
 }

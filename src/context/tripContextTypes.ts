@@ -146,7 +146,6 @@ export interface TripContextType {
   updateAiProvider: (id: string, config: Partial<AiProviderConfig>) => void;
 
   aiLogs: AiUsageLog[];
-  addAiLog: (log: Omit<AiUsageLog, 'id' | 'timestamp'>) => void;
 
   auditFindings: AuditFinding[];
   toggleResolveAudit: (id: string) => void;

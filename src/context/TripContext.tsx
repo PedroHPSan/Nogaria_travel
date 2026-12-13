@@ -219,7 +219,6 @@ export const TripProvider: React.FC<{ children: React.ReactNode }> = ({ children
     updateAiProvider: collections.updateAiProvider,
 
     aiLogs: collections.aiLogs,
-    addAiLog: collections.addAiLog,
 
     auditFindings,
     toggleResolveAudit: collections.toggleResolveAudit,
