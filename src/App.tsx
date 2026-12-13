@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { TripProvider, useTrip } from './context/TripContext';
 import { TripWizard } from './features/onboarding/TripWizard';
-import { AuthProvider } from './context/AuthContext';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { AuthGate } from './features/auth/AuthGate';
 import { Header } from './components/Header';
@@ -21,12 +21,13 @@ import { IdeasView } from './features/ideas/IdeasView';
 import { AiCopilotView } from './features/ai/AiCopilotView';
 import { DailyBriefingView } from './features/briefing/DailyBriefingView';
 import { DREView } from './features/financial/DREView';
+import { MonitorView } from './features/monitor/MonitorView';
 import { WriteFailureBanner } from './components/WriteFailureBanner';
 
 const ACTIVE_TAB_SESSION_KEY = 'ANTIGRAVITY_TRAVEL_PLATFORM_V1_active_tab';
 const VALID_TABS: NavTab[] = [
   'dashboard', 'briefing', 'dre', 'participants', 'logistics', 'itinerary',
-  'purchases', 'financial', 'tasks_decisions', 'documents', 'audit', 'ideas', 'ai'
+  'purchases', 'financial', 'tasks_decisions', 'documents', 'audit', 'ideas', 'ai', 'monitor'
 ];
 
 function getInitialTab(): NavTab {
@@ -40,6 +41,7 @@ function getInitialTab(): NavTab {
 function MainAppContent() {
   const [activeTab, setActiveTabState] = useState<NavTab>(getInitialTab);
   const { auditFindings, participants, tasks } = useTrip();
+  const { activeRole } = useAuth();
 
   const unresolvedAuditCount = auditFindings.filter(f => !f.resolved).length;
   const pendingTaskCount = tasks.filter(t => t.status === 'pending' || t.status === 'in_progress').length;
@@ -63,6 +65,7 @@ function MainAppContent() {
         auditCount={unresolvedAuditCount}
         participantCount={participants.length}
         pendingTaskCount={pendingTaskCount}
+        showMonitor={activeRole === 'admin'}
       />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 pt-2">
@@ -119,6 +122,10 @@ function MainAppContent() {
 
         {activeTab === 'ai' && (
           <AiCopilotView />
+        )}
+
+        {activeTab === 'monitor' && (
+          <MonitorView />
         )}
       </main>
     </div>

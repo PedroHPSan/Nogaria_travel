@@ -12,6 +12,7 @@ import {
   Volume2,
   FileSpreadsheet,
   Lightbulb,
+  Activity,
   MoreHorizontal,
   X
 } from 'lucide-react';
@@ -29,7 +30,8 @@ export type NavTab =
   | 'documents'
   | 'audit'
   | 'ideas'
-  | 'ai';
+  | 'ai'
+  | 'monitor';
 
 type NavGroup = 'hoje' | 'planejamento' | 'dinheiro' | 'controle';
 
@@ -39,6 +41,8 @@ interface NavigationProps {
   auditCount: number;
   participantCount: number;
   pendingTaskCount: number;
+  /** Aba Monitor só aparece para admin do tenant. */
+  showMonitor?: boolean;
 }
 
 interface TabDef {
@@ -62,7 +66,8 @@ export const Navigation: React.FC<NavigationProps> = ({
   setActiveTab,
   auditCount,
   participantCount,
-  pendingTaskCount
+  pendingTaskCount,
+  showMonitor = false
 }) => {
   const [openSheet, setOpenSheet] = useState<NavGroup | null>(null);
 
@@ -78,7 +83,10 @@ export const Navigation: React.FC<NavigationProps> = ({
     { id: 'tasks_decisions', group: 'controle', label: 'Pendências', short: 'Pendências', icon: CheckSquare, badge: pendingTaskCount > 0 ? pendingTaskCount : undefined },
     { id: 'audit', group: 'controle', label: 'Auditoria', short: 'Auditoria', icon: ShieldCheck, badge: auditCount > 0 ? auditCount : undefined },
     { id: 'documents', group: 'controle', label: 'Vouchers & PDF', short: 'Documentos', icon: FileText },
-    { id: 'ideas', group: 'controle', label: 'Brainstorm', short: 'Ideias', icon: Lightbulb }
+    { id: 'ideas', group: 'controle', label: 'Brainstorm', short: 'Ideias', icon: Lightbulb },
+    ...(showMonitor
+      ? [{ id: 'monitor' as const, group: 'controle' as const, label: 'Monitor do bot', short: 'Monitor', icon: Activity }]
+      : [])
   ];
 
   const groupOrder: NavGroup[] = ['hoje', 'planejamento', 'dinheiro', 'controle'];
