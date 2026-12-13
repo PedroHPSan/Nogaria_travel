@@ -37,7 +37,8 @@ export const MONITOR_BROADCAST_LIMIT = 20;
 
 const MESSAGE_COLUMNS =
   'id, direction, kind, sender_phone, created_at, delivery_status:payload->>delivery_status, error:payload->>error, ' +
-  'meta_error_code:payload->meta_errors->0->>code, meta_error_title:payload->meta_errors->0->>title';
+  'meta_error_code:payload->meta_errors->0->>code, meta_error_title:payload->meta_errors->0->>title, ' +
+  'delivery_mode:payload->>delivery_mode, template_error_code:payload->>template_error_code';
 
 const messageSchema = z.object({
   id: z.string(),
@@ -49,6 +50,8 @@ const messageSchema = z.object({
   error: z.string().nullable(),
   meta_error_code: z.string().nullable().optional(),
   meta_error_title: z.string().nullable().optional(),
+  delivery_mode: z.string().nullable().optional(),
+  template_error_code: z.string().nullable().optional(),
 });
 
 const feedSchema = messageSchema.extend({ body: z.string() });
@@ -112,6 +115,8 @@ const toMessage = (r: z.infer<typeof messageSchema>): MonitorMessage => ({
   deliveryStatus: r.delivery_status,
   // Recusa assíncrona da Meta: mostra o código e o motivo, não só "Falha na entrega".
   error: r.error ?? describeMetaError(r.meta_error_code, r.meta_error_title),
+  deliveryMode: r.delivery_mode ?? null,
+  templateErrorCode: r.template_error_code ?? null,
 });
 
 const toFeed = (r: z.infer<typeof feedSchema>): MonitorFeedMessage => ({ ...toMessage(r), body: r.body });

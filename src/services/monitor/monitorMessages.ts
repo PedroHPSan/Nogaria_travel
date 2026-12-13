@@ -74,3 +74,42 @@ export function monthlyQuotaUsage(
   const percent = quota.quota === 0 ? 100 : Math.round((used / quota.quota) * 100);
   return { used, quota, percent };
 }
+
+/** Rótulos em pt-BR do `payload.delivery_mode` gravado por sendProactive. */
+export const DELIVERY_MODE_LABELS: Record<string, string> = {
+  template: 'Modelo',
+  text: 'Texto livre',
+  text_outside_window: 'Texto fora da janela',
+  held_only: 'Retido',
+};
+
+/** Ordem fixa na tela: do envio garantido ao que não saiu. */
+const DELIVERY_MODE_ORDER = ['template', 'text', 'text_outside_window', 'held_only'];
+
+/** null quando a mensagem não passou por sendProactive (chat) ou é anterior ao registro do modo. */
+export const deliveryModeLabel = (mode: string | null): string | null =>
+  mode ? (DELIVERY_MODE_LABELS[mode] ?? mode) : null;
+
+export interface DeliveryModeCount {
+  mode: string;
+  label: string;
+  count: number;
+}
+
+/** Quantos avisos automáticos saíram de cada jeito desde `sinceMs` atrás. Modos fora da lista vão para o fim. */
+export function deliveryModeCounts(messages: MonitorMessage[], now: Date, sinceMs: number): DeliveryModeCount[] {
+  const from = now.getTime() - sinceMs;
+  const counts = new Map<string, number>();
+  for (const m of messages) {
+    if (m.direction !== 'outbound' || !m.deliveryMode) continue;
+    if (new Date(m.createdAt).getTime() < from) continue;
+    counts.set(m.deliveryMode, (counts.get(m.deliveryMode) ?? 0) + 1);
+  }
+  const rank = (mode: string) => {
+    const i = DELIVERY_MODE_ORDER.indexOf(mode);
+    return i === -1 ? DELIVERY_MODE_ORDER.length : i;
+  };
+  return [...counts.entries()]
+    .sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b))
+    .map(([mode, count]) => ({ mode, label: deliveryModeLabel(mode) ?? mode, count }));
+}

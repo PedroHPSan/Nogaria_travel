@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { aiUsageByFunction, aiUsageByPerson, summarizeAi } from './monitorAi';
 import { botErrors24h, deliveryFailures24h, findUnanswered, lastRoutineRuns } from './monitorHealth';
-import { dailyVolume, monthlyQuotaUsage, volumeByKind } from './monitorMessages';
+import { dailyVolume, deliveryModeCounts, deliveryModeLabel, monthlyQuotaUsage, volumeByKind } from './monitorMessages';
 import { maskPhone, personLabel } from './monitorPeople';
 import { buildMonitorReport, upcomingBroadcasts } from './monitorReport';
 import { lastLocalDays, localDayKey, safeTimeZone } from './monitorTime';
@@ -21,6 +21,8 @@ function msg(partial: Partial<MonitorMessage>): MonitorMessage {
     createdAt: NOW.toISOString(),
     deliveryStatus: null,
     error: null,
+    deliveryMode: null,
+    templateErrorCode: null,
     ...partial,
   };
 }
@@ -152,6 +154,41 @@ describe('monitorMessages', () => {
       percent: 25,
     });
     expect(monthlyQuotaUsage(messages, TZ, NOW, { status: 'unlimited' }).percent).toBeNull();
+  });
+});
+
+describe('modo de envio dos avisos', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const ago = (ms: number) => new Date(NOW.getTime() - ms).toISOString();
+
+  it('rotula os modos gravados por sendProactive', () => {
+    expect(deliveryModeLabel('template')).toBe('Modelo');
+    expect(deliveryModeLabel('text')).toBe('Texto livre');
+    expect(deliveryModeLabel('text_outside_window')).toBe('Texto fora da janela');
+    expect(deliveryModeLabel('held_only')).toBe('Retido');
+    expect(deliveryModeLabel('novo_modo')).toBe('novo_modo');
+    expect(deliveryModeLabel(null)).toBeNull();
+  });
+
+  it('conta só saídas com modo dentro da janela, na ordem fixa', () => {
+    const counts = deliveryModeCounts(
+      [
+        msg({ deliveryMode: 'text', createdAt: ago(DAY) }),
+        msg({ deliveryMode: 'template', createdAt: ago(2 * DAY) }),
+        msg({ deliveryMode: 'template', createdAt: ago(3 * DAY) }),
+        msg({ deliveryMode: 'held_only', createdAt: ago(DAY) }),
+        msg({ deliveryMode: 'template', createdAt: ago(8 * DAY) }),
+        msg({ deliveryMode: null }),
+        msg({ deliveryMode: 'text', direction: 'inbound' }),
+      ],
+      NOW,
+      7 * DAY,
+    );
+    expect(counts).toEqual([
+      { mode: 'template', label: 'Modelo', count: 2 },
+      { mode: 'text', label: 'Texto livre', count: 1 },
+      { mode: 'held_only', label: 'Retido', count: 1 },
+    ]);
   });
 });
 

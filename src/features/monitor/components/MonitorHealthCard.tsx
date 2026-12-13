@@ -1,10 +1,11 @@
 import React from 'react';
 import { AlertTriangle, CheckCircle2, HeartPulse } from 'lucide-react';
-import type { MonitorHealth } from '../../../services/monitor/monitorReport';
+import { DELIVERY_MODE_DAYS, type MonitorHealth } from '../../../services/monitor/monitorReport';
 import type { MonitorParticipant } from '../../../services/monitor/types';
 import { personLabel } from '../../../services/monitor/monitorPeople';
 import { formatDateTime, formatRelative } from '../monitorFormat';
 import { MonitorCard } from './MonitorCard';
+import { deliveryModeTone } from './deliveryModeTone';
 
 interface MonitorHealthCardProps {
   health: MonitorHealth;
@@ -43,6 +44,20 @@ export const MonitorHealthCard: React.FC<MonitorHealthCardProps> = ({ health, pa
           </li>
         ))}
       </ul>
+      <div className="text-xs space-y-1">
+        <div className="text-ink-300 font-semibold">Como os avisos saíram ({DELIVERY_MODE_DAYS} dias)</div>
+        {health.deliveryModes.length === 0 ? (
+          <p className="text-ink-400">Nenhum aviso automático com o modo de envio gravado.</p>
+        ) : (
+          <div className="flex flex-wrap gap-1.5">
+            {health.deliveryModes.map(d => (
+              <span key={d.mode} className={`px-2 py-0.5 rounded-full border ${deliveryModeTone(d.mode)}`}>
+                {d.label}: <span className="font-semibold">{d.count}</span>
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
       {health.unanswered.length > 0 && (
         <div className="text-xs space-y-1">
           <div className="text-ink-300 font-semibold">Mensagens sem resposta</div>

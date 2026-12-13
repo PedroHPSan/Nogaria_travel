@@ -6,19 +6,33 @@ import {
   lastRoutineRuns,
   type RoutineLastRun,
 } from './monitorHealth';
-import { dailyVolume, monthlyQuotaUsage, volumeByKind, type DailyVolume, type KindVolume, type QuotaUsage } from './monitorMessages';
+import {
+  dailyVolume,
+  deliveryModeCounts,
+  monthlyQuotaUsage,
+  volumeByKind,
+  type DailyVolume,
+  type DeliveryModeCount,
+  type KindVolume,
+  type QuotaUsage,
+} from './monitorMessages';
 import type { MonitorBroadcast, MonitorFeedMessage, MonitorMessage, MonitorParticipant, MonitorSnapshot } from './types';
 
 /** Dias do gráfico de volume. A leitura cobre mais dias para fechar o mês da franquia. */
 export const MONITOR_CHART_DAYS = 14;
 /** Janela de leitura de mensagens e logs de IA: cobre sempre o mês local inteiro. */
 export const MONITOR_LOOKBACK_DAYS = 32;
+/** Janela da contagem "como os avisos saíram" na saúde do bot. */
+export const DELIVERY_MODE_DAYS = 7;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface MonitorHealth {
   routines: RoutineLastRun[];
   deliveryFailures: MonitorMessage[];
   botErrors: MonitorMessage[];
   unanswered: MonitorMessage[];
+  /** Avisos automáticos dos últimos DELIVERY_MODE_DAYS dias por modo de envio (modelo, texto livre...). */
+  deliveryModes: DeliveryModeCount[];
   /** 'attention' quando há falha, erro ou mensagem sem resposta. */
   status: 'ok' | 'attention';
 }
@@ -46,6 +60,7 @@ function buildHealth(messages: MonitorMessage[], now: Date): MonitorHealth {
     deliveryFailures,
     botErrors,
     unanswered,
+    deliveryModes: deliveryModeCounts(messages, now, DELIVERY_MODE_DAYS * DAY_MS),
     status: hasProblem ? 'attention' : 'ok',
   };
 }
