@@ -72,8 +72,7 @@ export const AiCopilotView: React.FC = () => {
     if (!textToSend) setPromptInput('');
     setIsProcessing(true);
 
-    // ai_usage_logs já é gravado pela Edge Function — addAiLog() não é chamado
-    // aqui de novo pra não duplicar o registro de custo.
+    // ai_usage_logs é gravado só pela Edge Function (service_role, #120/#149).
     const result = await sendCopilotMessage({ trip_id: activeTrip.id, message: query, history: historyForCall });
 
     const botTime = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });

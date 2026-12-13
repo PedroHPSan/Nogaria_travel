@@ -82,7 +82,6 @@ export function useTripCollections({
     aiLogs: aiData.aiLogs,
     updateAiProvider: aiData.updateAiConfig,
     addAiProvider: aiData.addAiConfig,
-    addAiLog: aiData.addAiLog,
     resolvedAuditIds: auditResolutionsData.resolvedAuditIds,
     toggleResolveAudit: auditResolutionsData.toggleResolveAudit,
     collectionsLoading:
