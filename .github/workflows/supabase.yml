@@ -25,7 +25,7 @@ on:
       migrations:
         description: 'Aplicar migrations pendentes (supabase db push)'
         type: choice
-        options: [sim, nao]
+        options: [sim, nao, listar]
         default: sim
       seed:
         description: 'Seed a aplicar — nome do arquivo ou um pedaço dele (ex.: "09-14"). Vazio = só lista os disponíveis.'
@@ -76,7 +76,7 @@ jobs:
           MIGRATIONS: ${{ inputs.migrations }}
         run: |
           if [ "$EVENTO" = "workflow_dispatch" ]; then
-            [ "$MIGRATIONS" = "sim" ] && rodar=true || rodar=false
+            [ "$MIGRATIONS" = "sim" ] || [ "$MIGRATIONS" = "listar" ] && rodar=true || rodar=false
           elif git diff --name-only "${{ github.event.before }}" "${{ github.sha }}" 2>/dev/null | grep -q '^supabase/migrations/'; then
             rodar=true
           else
@@ -94,8 +94,15 @@ jobs:
         with:
           version: 2.115.0
 
+      # "listar" só mostra o que seria aplicado, sem escrever no banco.
+      - name: supabase migration list + db push --dry-run
+        if: steps.decidir.outputs.rodar == 'true' && inputs.migrations == 'listar'
+        run: |
+          supabase migration list --db-url "$SUPABASE_DB_URL"
+          supabase db push --db-url "$SUPABASE_DB_URL" --include-all --dry-run
+
       - name: supabase db push
-        if: steps.decidir.outputs.rodar == 'true'
+        if: steps.decidir.outputs.rodar == 'true' && inputs.migrations != 'listar'
         run: |
           supabase db push --db-url "$SUPABASE_DB_URL" --include-all
           {
